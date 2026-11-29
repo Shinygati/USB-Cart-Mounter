@@ -17,7 +17,7 @@ port and release delta.
 
 - A Switch on **system firmware 23.5.0 (exFAT)**, running Atmosphère and booted via hekate.
 - A USB drive formatted as exFAT.
-- **Your own original FS dump** matching the supported firmware and exFAT variant.
+- **Your own original FS dump** matching the supported firmware and exFAT variant (an sd card formatted as fat32 still works).
 - The **USB Cart Mounter FS Patcher** for Windows or Linux to generate your personal `fs.kip`.
 - The console's `prod.keys` (you must dump this file yourself) at `sd:/prod.keys`.
 - USB Cart Mounter will not mount any image without a valid key file.
