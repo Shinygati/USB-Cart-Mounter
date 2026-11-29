@@ -1,17 +1,17 @@
 # USB Cart Mounter
 
-USBCart lets your Switch mount and play backups straight off an exFat USB drive as if they were a
-cartridge — nothing in the card slot, and without modifying Atmosphère itself.
-Put an NSP, XCI, NSZ or XCZ on an exFAT drive, pick it in the overlay, and it
-shows up on the HOME menu like a real game card.
+USB Cart Mounter lets your Switch mount and play backups from an exFAT USB drive
+as if they were a cartridge, with nothing in the card slot and without modifying
+Atmosphère itself. Put an NSP, XCI, NSZ or XCZ on an exFAT drive, select it in the
+overlay, and it appears on the HOME menu like a real game card.
 
-It grew out of an earlier project which also mounted backups from
-USB, but it relied on Atmosphère tweaks. USBCart instead loads a lightly patched
-FS module at boot, so the rest of the system stays stock.
+It grew out of an earlier project that mounted backups from USB and relied on
+Atmosphère tweaks. USB Cart Mounter loads a lightly patched FS module at boot, so
+the rest of the system stays stock.
 
-This was a personal project for my own console. It's built for firmware **23.5.0
-(exFAT) on sysNAND**, booting through hekate. Other firmwares require a matching port
-and release delta.
+This was a personal project for my own console. It targets **firmware 23.5.0 (exFAT)
+on sysNAND**, booting through hekate. Other firmware versions require a matching
+port and release delta.
 
 ## Requirements
 
@@ -20,7 +20,7 @@ and release delta.
 - **Your own original FS dump** matching the supported firmware and exFAT variant.
 - The **USB Cart Mounter FS Patcher** for Windows or Linux to generate your personal `fs.kip`.
 - The console's `prod.keys` (you must dump this file yourself) at `sd:/prod.keys`.
-- USBCart will not mount any image without a valid key file.
+- USB Cart Mounter will not mount any image without a valid key file.
 - `prod.keys` is specific to your console and must not be shared.
 
 ## Required FS patching and installation
@@ -31,21 +31,28 @@ FS either; it builds the patcher applications and the project's SD files.
 
 1. Extract the release ZIP. Keep the `SD-Files` folder beside
    `USBCartMounter-Patcher.exe` or `USBCartMounter-Patcher-x86_64.AppImage`.
+
 2. In hekate, open **Tools**, select the bottom tab ending in **Pkg1/2**, then choose
-   **Dump Package1/2**. Wait for successful extraction, power off, and connect the SD to your PC.
+   **Dump Package1/2**. Wait for successful extraction, power off, and connect the
+   SD card to your PC.
+
 3. Use one matching file from your SD card:
+
    - `backup/<console-id>/pkg/main/pkg2/ini/FS_exfat.kip1`
    - `backup/<console-id>/pkg/main/pkg2/ini1.bin`
    - Older hekate versions may use `backup/<console-id>/pkg2/ini1.bin`.
+
 4. Run the patcher and select the dump with **Browse**. It also scans beside itself
    for matching `.kip`, `.kip1` and `.kips` files; **Rescan** checks again after adding a file.
    Compressed and uncompressed FS KIPs are supported. Wrong firmware, the FAT32-only
    variant, modified dumps and already-patched KIPs are rejected.
+
 5. Choose **FS KIP only** or **Complete SD release**, then click **Generate**.
    For KIP only, copy the contents of `SD-Files` to your SD root and place the generated
    file at `atmosphere/kips/usbcart/fs.kip`. For a complete release, extract your
    generated personal ZIP to the SD root. The complete-release option reads the
    `SD-Files` folder beside the patcher.
+
 6. Boot **USB Cart Mounter - SYS** in hekate with the cartridge slot empty.
    The EMU entry is provided but has not been validated to the same extent as sysNAND.
 
@@ -62,14 +69,19 @@ chmod +x USBCartMounter-Patcher-x86_64.AppImage
 ```
 
 It bundles .NET and targets x86_64 Linux desktops with glibc 2.28+ and X11/XWayland.
-If FUSE is unavailable, launch it with `--appimage-extract-and-run`.
+If FUSE is unavailable, run:
+
+```bash
+./USBCartMounter-Patcher-x86_64.AppImage --appimage-extract-and-run
+```
+
 Keep your dump, keys, generated KIP and personal SD ZIP private.
 
 ## Features
 
 - Supports NSP, XCI, NSZ and XCZ images. NSP and XCI load fastest; NSZ and XCZ are
-  decompressed on demand, and can be converted to NSP/XCI with USBCart Manager where
-  performance matters.
+  decompressed on demand and can be converted to NSP/XCI with USB Cart Mounter
+  Manager where performance matters.
 - Requires no cartridge; a mounted image appears on the HOME menu.
 - Supports installed updates and DLC.
 - Folder browsing in the overlay: directories on the drive are shown as entries
@@ -78,8 +90,8 @@ Keep your dump, keys, generated KIP and personal SD ZIP private.
   preferred format is shown, in the order XCI, NSP, XCZ, NSZ.
 - Ejects the active image when the console enters sleep, and prevents sleep while an
   image is mounted (pressing power will still put the console into sleep).
-- Caches the game list between sessions, rescanning only after a reboot to prevent load times
-  from scanning the drive.
+- Caches the game list between sessions and rescans after a reboot to reduce time
+  spent scanning the drive.
 - Optional auto-mount of a chosen image at boot by pressing Y.
 
 ## Components
@@ -91,15 +103,15 @@ Keep your dump, keys, generated KIP and personal SD ZIP private.
 - **cm_usb** — the sysmodule that manages the USB drive and constructs the virtual
   card. It is shared with CartMount v1, which continues to function.
 - **Overlay** — the Ultrahand overlay used to browse and mount images.
-- **USBCart Manager** — a homebrew application for converting NSZ/XCZ to NSP/XCI and
-  for installing updates and DLC.
+- **USB Cart Mounter Manager** — a homebrew application for converting NSZ/XCZ to
+  NSP/XCI and installing updates and DLC.
 
 ## Building
 
 The release build runs on **Windows 10/11 x64** and generates both the Windows
-patcher and Linux AppImage, plus the sysmodule, overlay and Manager.
+patcher and Linux AppImage, plus the sysmodule, overlay and USB Cart Mounter Manager.
 
-Double-click **[Compile-Release-Windows.bat](Compile-Release-Windows.bat)** at the
+Double-click [Compile-Release-Windows.bat](Compile-Release-Windows.bat) at the
 project root, or run it from PowerShell:
 
 ```powershell
@@ -108,8 +120,8 @@ project root, or run it from PowerShell:
 
 The launcher checks dependencies, installs missing tools and calls the PowerShell
 release build. It reuses an existing devkitPro installation when available. Missing
-devkitPro/MSYS2 can be installed from the official base archive; a missing .NET SDK
-10 is installed locally under `patcher/.build-tools/dotnet` using Microsoft's release
+devkitPro/MSYS2 can be installed from the official base archive; a missing
+.NET SDK 10 is installed locally under `patcher/.build-tools/dotnet` using Microsoft's release
 metadata and SHA-512 verification. Pacman installs missing packages and performs its
 required synchronized updates. Protected installations may require administrator rights.
 
@@ -117,7 +129,8 @@ Build dependencies are devkitA64, libnx, Switch tools, `switch-libzstd`, curl, z
 mbedTLS, FreeType, HarfBuzz, PNG and bzip2 portlibs; Windows .NET Framework 4.x;
 and .NET SDK 10 for Linux packaging. The build fetches the pinned libusbhsfs and
 libultrahand sources, applies the included libusbhsfs patch, and downloads the GUI
-and AppImage packaging dependencies. Internet access is required on first setup.
+and AppImage packaging dependencies. Internet access is required to download missing
+dependencies.
 
 The Switch components build in a temporary workspace without spaces, so the repository
 can remain in a folder named `USB Cart Mounter`. Successful component binaries are copied
@@ -152,8 +165,9 @@ For direct PowerShell builds after setup:
 ```
 
 **Compiling requires no FS dump, reference ZIP or prebuilt FS KIP.** It validates and
-embeds the supplied `patcher/patches/release.ucpatch` and `release.json` checksum
-manifest. Only the running patcher generates FS from a user's dump. This delta is a
+embeds the supplied [release delta](patcher/patches/release.ucpatch) and
+[checksum manifest](patcher/patches/release.json). Only the running patcher generates
+`fs.kip` from a user's dump. This delta is a
 required source-release asset; keep it and its manifest when uploading the project.
 
 ## Source publication
@@ -162,10 +176,11 @@ The project source, build/setup scripts, firmware profiles, patcher code, releas
 delta and SD templates belong in GitHub. Downloaded dependency source trees are fetched
 at pinned commits by the build scripts and are excluded from version control.
 
-`.gitignore` excludes **every `build` folder**, the entire generated `release` folder,
+[.gitignore](.gitignore) excludes **every `build` folder**, the entire generated `release` folder,
 dependency/tool caches, compiled binaries, keys and firmware dumps. The required
-`manager/Makefile.nro` is explicitly retained despite its extension. `.gitattributes`
-keeps shell scripts in LF format and preserves the binary delta unchanged.
+[manager/Makefile.nro](manager/Makefile.nro) is explicitly retained despite its extension.
+[.gitattributes](.gitattributes) keeps shell scripts in LF format and preserves the
+binary delta unchanged.
 
 Use Git when uploading the working tree so these exclusions are honored. Generated
 public ZIPs can be attached to GitHub Releases separately.
@@ -188,22 +203,22 @@ files, keys and personal SD ZIPs are excluded from version control. Do not distr
 USB Cart Mounter builds on the work of many homebrew projects:
 
 - **Atmosphère** (Atmosphere-NX; SciresM and contributors) — the custom firmware
-  USBCart runs on. Its `gc_types.hpp` game-card definitions and `emummc` KIP/FS-injection
-  design were used as references.
+  USB Cart Mounter runs on. Its `gc_types.hpp` game-card definitions and `emummc`
+  KIP/FS-injection design were used as references.
 - **hekate** (CTCaer) — loads the patched FS at boot via `kip1=`.
 - **devkitPro** (WinterMute and the devkitPro team) — the devkitA64 toolchain, libnx and
   the Switch portlibs.
 - **libusbhsfs** (DarkMatterCore / Pablo Curiel) — the USB mass-storage filesystem driver
   used by cm_usb, pinned to a specific commit with a local patch
-  (`sysmodule/libusbhsfs-cartmount.patch`).
+  ([local patch](sysmodule/libusbhsfs-cartmount.patch)).
 - **Ultrahand Overlay / libultrahand** (ppkantorski) and **libtesla** (WerWolv) — the
   overlay UI framework.
 - **Zstandard** (Meta) — NSZ/XCZ decompression, via `switch-libzstd`.
 - **nsz** (nicoboss) — the NSZ/NCZ container format and reference decompressor.
 - **hactool** (SciresM) — reference for the key-derivation method used to validate
   `prod.keys`.
-- **CartMount** — USBCart's predecessor; USBCart reuses its cm_usb base and NSP
-  conversion tool (now USBCart Manager).
+- **CartMount** — USB Cart Mounter's predecessor. USB Cart Mounter reuses its cm_usb
+  base and NSP conversion tool, now called USB Cart Mounter Manager.
 
 See [LICENSE](LICENSE) for the project license and [fs_hook/licenses](fs_hook/licenses/)
 for included reference licenses. Downloaded dependencies retain the license files
