@@ -1,0 +1,6 @@
+* text=auto
+*.sh text eol=lf
+patcher/Linux/AppRun text eol=lf
+*.bat text eol=crlf
+*.patch text eol=lf
+*.ucpatch -text

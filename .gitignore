@@ -1,0 +1,68 @@
+# Publish project source, build/setup scripts, templates and the required delta.
+# Downloaded dependencies, build folders, release outputs and private dumps stay local.
+
+# Explicitly not for publication
+/release/
+/FirmwarePortAssistant.zip
+/port.bat
+/PORTING.md
+/USBCartMounter-clean/
+
+# Build output & intermediates (not source)
+# Matches build folders at the root AND at any depth.
+build/
+out/
+deps/
+/patcher/.build-*/
+/patcher/.build-tools/
+/patcher/Linux/bin/
+/patcher/Linux/obj/
+# This unmodified, pinned dependency is downloaded by build_overlay.sh.
+# Keeping its nested .git checkout out prevents accidental broken Git links.
+/overlay/lib/libultrahand/
+.usbcart-source-*/
+*.elf
+*.nso
+*.nsp
+*.nro
+*.npdm
+*.nacp
+*.ovl
+*.kip
+*.kip1
+*.kips
+*.map
+*.lst
+*.o
+*.a
+*.d
+*.exe
+*.dll
+*.so
+*.dylib
+*.pdb
+*.cache
+*.AppImage
+*.squashfs
+*.nupkg
+*.zip
+*.7z
+*.tar.*
+__pycache__/
+*.pyc
+*.tmp
+*.bak
+# ...but keep the Manager's build file (its name ends in .nro)
+!Makefile.nro
+
+# Console dumps / Nintendo code: never commit
+SDFiles/
+/SD-Files/
+/backup/
+*.keys
+*.keys.*
+*.bin
+
+# Required build input: keep the delta and its checksum manifest versioned.
+!/patcher/patches/release.ucpatch
+!/patcher/patches/release.json

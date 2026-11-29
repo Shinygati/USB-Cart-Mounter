@@ -1,0 +1,108 @@
+{
+ "firmware": "23.5.0-exfat",
+ "program_id": "0x100000000000000",
+ "segment_sha256": [
+  "bb7ea3a283fe18e310a9ffc942aa399a900bdf5bfabd8d0d52640b0da49a8a5b",
+  "1de29d9fc6352ed87621a59f16e0f5ff59ca116e60afb3f9018a2e811ea9d591",
+  "bb7c36a203d4bed9b283ef3f6e63821a35307f6f37cf557a1c2f5628155d23d0"
+ ],
+ "segment_ranges": [
+  [
+   0,
+   2003620
+  ],
+  [
+   2007040,
+   436548
+  ],
+  [
+   2445312,
+   128344
+  ],
+  [
+   2576384,
+   14266368
+  ]
+ ],
+ "prologues": {
+  "activate": "0xa9bf7bfd",
+  "deactivate": "0xa9bf7bfd",
+  "inserted": "0xa9bf7bfd",
+  "valid": "0xa9be7bfd",
+  "read": "0xa9bd7bfd",
+  "status": "0xa9be7bfd",
+  "id": "0xa9be7bfd",
+  "header": "0xa9be7bfd",
+  "devid": "0xa9be7bfd",
+  "imghash": "0xa9be7bfd",
+  "cert": "0xa9bd7bfd",
+  "info11": "0xa9be7bfd",
+  "mode0": "0xa9bf7bfd",
+  "secure": "0xa9bf7bfd",
+  "mode4": "0xa9bf7bfd",
+  "mode5": "0xa9bf7bfd",
+  "errinfo": "0xa9be7bfd",
+  "detect": "0xd10083ff"
+ },
+ "hardware_tested": false,
+ "virtual_mount": false,
+ "capabilities_sha256": "ea1d09bf2d79aefbcd3672639a0b1de3dbd1ac1f706f41a06f4f739f8d0232fb",
+ "wide_trace": {
+  "0x18f130": "0xa9bd7bfd",
+  "0x18f190": "0xa9be7bfd",
+  "0x18f1d0": "0xa9bf7bfd",
+  "0x18f240": "0xa9bd7bfd",
+  "0x18f560": "0xa9bc7bfd",
+  "0x18f610": "0xa9be7bfd",
+  "0x18f6c0": "0xa9bf7bfd",
+  "0x18f710": "0xa9bf7bfd",
+  "0x18f7f0": "0xa9be7bfd",
+  "0x18f830": "0xa9bd7bfd",
+  "0x18f880": "0xa9bd7bfd",
+  "0x18f8d0": "0xa9bc7bfd",
+  "0x18f940": "0xa9be7bfd",
+  "0x18f980": "0xa9be7bfd",
+  "0x18f9c0": "0xa9be7bfd",
+  "0x18fa10": "0xa9be7bfd",
+  "0x18fa50": "0xa9be7bfd"
+ },
+ "nca_header_sign1_branch": {
+  "offset": "0x278b8",
+  "word": "0x36002400",
+  "note": "tbz after bl 0x29e00 (RSA-PSS) with the fixed NCA header modulus at 0x1ee707/0x1ee907; NOP in the virtual build"
+ },
+ "hooks": {
+  "activate": "0x18f2b0",
+  "deactivate": "0x18f2e0",
+  "inserted": "0x18f440",
+  "valid": "0x18f470",
+  "read": "0x18f340",
+  "status": "0x18f400",
+  "id": "0x18f650",
+  "header": "0x18f730",
+  "devid": "0x18f4d0",
+  "imghash": "0x18f5d0",
+  "cert": "0x18f510",
+  "info11": "0x18f770",
+  "mode0": "0x18f280",
+  "secure": "0x18f310",
+  "mode4": "0x18f3a0",
+  "mode5": "0x18f3d0",
+  "errinfo": "0x18f7b0",
+  "detect": "0x18f690"
+ },
+ "rtld_skip": {
+  "offset": "0x2f530",
+  "word": "0x54fffda1",
+  "next_region": "0x2f4e4"
+ },
+ "module_end_adrp": {
+  "offset": "0x74",
+  "words": [
+   "0x90008081",
+   "0x91000021"
+  ]
+ },
+ "profile_version": 2,
+ "ported_from": null
+}

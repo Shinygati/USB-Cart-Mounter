@@ -1,0 +1,32 @@
+{
+  "observations": [
+    {
+      "prefix": "fd7bbda9f65701a9f44f02a9fd030091",
+      "name": "read_wrapper_candidate",
+      "offset": "0x18f340",
+      "evidence": "Forwards buffer/capacity/u32-page/u32-count to 0x190280; native lifetime integration remains unverified."
+    },
+    {
+      "prefix": "fd7bbea9f30b00f9fd030091e8720090",
+      "name": "activation_validity_candidate",
+      "offset": "0x18f470",
+      "evidence": "Queue command 13 returns a bool; callers use it for an already-active card and deactivate on false. Not the physical insertion wrapper."
+    },
+    {
+      "prefix": "fd7bbea9f30b00f9fd030091287300f0",
+      "name": "driver_singleton",
+      "offset": "0x18fba0",
+      "evidence": "Common driver instance getter referenced by game-card wrappers."
+    },
+    {
+      "name": "physical_insertion_wrapper",
+      "offset": "0x18f440",
+      "prefix": "fd7bbfa9fd030091e872009008457439",
+      "evidence": "Calls 0x19c0c0 -> 0x19c140 -> 0x198e10, which reads the initialized hardware insertion-state byte."
+    }
+  ],
+  "program_id": "0x0100000000000000",
+  "bootable_hook": false,
+  "firmware": "23.5.0-exfat",
+  "text_sha256": "bb7ea3a283fe18e310a9ffc942aa399a900bdf5bfabd8d0d52640b0da49a8a5b"
+}

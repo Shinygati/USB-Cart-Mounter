@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=USB Cart Mounter FS Patcher
+Exec=USBCartMounter-Linux
+Icon=usbcart-patcher
+Categories=Utility;
+Terminal=false

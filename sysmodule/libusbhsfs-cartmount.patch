@@ -1,0 +1,307 @@
+diff --git a/source/fatfs/ff.c b/source/fatfs/ff.c
+index 14c5127..7e69bb2 100644
+--- a/source/fatfs/ff.c
++++ b/source/fatfs/ff.c
+@@ -3754,6 +3754,129 @@ FRESULT ff_read (
+ }
+ 
+ 
++#if FF_USE_FASTSEEK
++/*-----------------------------------------------------------------------*/
++/* CartMount: positional read using the cluster link map                 */
++/*-----------------------------------------------------------------------*/
++/* Reads btr bytes at file offset ofs without touching the file pointer.
++   - One disk request per run of physically contiguous clusters (ff_read
++     issues one per cluster on chained files).
++   - Unaligned reads up to FF_READ_AT_SCRATCH bytes (rounded out to whole
++     sectors) are done as a single request into a scratch buffer and copied,
++     instead of head sector + body + tail sector (three USB commands).
++   The caller must serialize calls (scratch buffer is shared). */
++
++#define FF_READ_AT_SCRATCH	0x20000
++static BYTE ff_read_at_scratch[FF_READ_AT_SCRATCH] __attribute__((aligned(0x1000)));
++
++/* Reads nsect whole sectors starting at sector-aligned file offset ofs. */
++static FRESULT read_sectors_at (FFFIL* fp, FATFS* fs, FSIZE_t ofs, BYTE* buff, UINT nsect)
++{
++	DWORD clst, cl, ncl;
++	LBA_t sect;
++	UINT ss = SS(fs), csect, avail, cc;
++	FSIZE_t bcs = (FSIZE_t)fs->csize * ss, next_ofs;
++
++	while (nsect > 0) {
++		clst = clmt_clust(fp, ofs);
++		if (clst < 2) return FR_INT_ERR;
++		sect = clst2sect(fs, clst);
++		if (sect == 0) return FR_INT_ERR;
++		csect = (UINT)((ofs / ss) & (fs->csize - 1));
++		sect += csect;
++		avail = fs->csize - csect;
++		cl = clst;
++		next_ofs = (ofs / bcs + 1) * bcs;
++		while (avail < nsect) {		/* Extend across physically contiguous clusters */
++			ncl = clmt_clust(fp, next_ofs);
++			if (ncl != cl + 1) break;
++			cl = ncl;
++			avail += fs->csize;
++			next_ofs += bcs;
++		}
++		cc = (nsect < avail) ? nsect : avail;
++		if (ff_disk_read(fs->pdrv, buff, sect, cc) != RES_OK) return FR_DISK_ERR;
++		buff += (FSIZE_t)cc * ss;
++		ofs += (FSIZE_t)cc * ss;
++		nsect -= cc;
++	}
++	return FR_OK;
++}
++
++FRESULT ff_read_at (
++	FFFIL* fp,	/* Open file with fp->cltbl set (falls back to seek+read otherwise) */
++	FSIZE_t ofs,	/* File offset */
++	void* buff,	/* Data buffer */
++	UINT btr,	/* Number of bytes to read */
++	UINT* br	/* Number of bytes read */
++)
++{
++	FRESULT res;
++	FATFS *fs;
++	BYTE *rbuff = (BYTE*)buff;
++	UINT ss, head, n, nsect;
++	FSIZE_t a0, a1;
++
++	*br = 0;
++	res = validate(&fp->obj, &fs);
++	if (res != FR_OK || (res = (FRESULT)fp->err) != FR_OK) LEAVE_FF(fs, res);
++	if (!(fp->flag & FA_READ)) LEAVE_FF(fs, FR_DENIED);
++	if (!fp->cltbl) {
++		res = ff_lseek(fp, ofs);
++		if (res == FR_OK) res = ff_read(fp, buff, btr, br);
++		return res;
++	}
++	if (ofs >= fp->obj.objsize) LEAVE_FF(fs, FR_OK);
++	if (btr > fp->obj.objsize - ofs) btr = (UINT)(fp->obj.objsize - ofs);
++	if (btr == 0) LEAVE_FF(fs, FR_OK);
++
++	ss = SS(fs);
++	a0 = ofs - (ofs % ss);
++	a1 = ofs + btr;
++	if (a1 % ss) a1 += ss - (a1 % ss);	/* Stays inside the last cluster: sectors past EOF are allocated */
++
++	if (a0 == ofs && a1 == ofs + btr) {				/* Aligned: straight into the caller's buffer */
++		res = read_sectors_at(fp, fs, ofs, rbuff, btr / ss);
++		if (res != FR_OK) ABORT(fs, res);
++		*br = btr;
++		LEAVE_FF(fs, FR_OK);
++	}
++
++	if (a1 - a0 <= FF_READ_AT_SCRATCH) {			/* Small unaligned: one request, then copy */
++		res = read_sectors_at(fp, fs, a0, ff_read_at_scratch, (UINT)((a1 - a0) / ss));
++		if (res != FR_OK) ABORT(fs, res);
++		memcpy(rbuff, ff_read_at_scratch + (ofs - a0), btr);
++		*br = btr;
++		LEAVE_FF(fs, FR_OK);
++	}
++
++	/* Large unaligned: partial head sector, aligned body, partial tail sector. */
++	head = (UINT)(ofs - a0);
++	if (head) {
++		res = read_sectors_at(fp, fs, a0, ff_read_at_scratch, 1);
++		if (res != FR_OK) ABORT(fs, res);
++		n = ss - head;
++		memcpy(rbuff, ff_read_at_scratch + head, n);
++		rbuff += n; ofs += n; btr -= n; *br += n;
++	}
++	nsect = btr / ss;
++	if (nsect) {
++		res = read_sectors_at(fp, fs, ofs, rbuff, nsect);
++		if (res != FR_OK) ABORT(fs, res);
++		n = nsect * ss;
++		rbuff += n; ofs += n; btr -= n; *br += n;
++	}
++	if (btr) {
++		res = read_sectors_at(fp, fs, ofs, ff_read_at_scratch, 1);
++		if (res != FR_OK) ABORT(fs, res);
++		memcpy(rbuff, ff_read_at_scratch, btr);
++		*br += btr;
++	}
++	LEAVE_FF(fs, FR_OK);
++}
++#endif
++
++
+ 
+ 
+ /*-----------------------------------------------------------------------*/
+diff --git a/source/fatfs/ff.h b/source/fatfs/ff.h
+index c0ec17c..46e61a3 100644
+--- a/source/fatfs/ff.h
++++ b/source/fatfs/ff.h
+@@ -275,6 +275,7 @@ typedef enum {
+ FRESULT ff_open (FFFIL* fp, FATFS* fs, const TCHAR* path, BYTE mode);	/* Open or create a file */
+ FRESULT ff_close (FFFIL* fp);											/* Close an open file object */
+ FRESULT ff_read (FFFIL* fp, void* buff, UINT btr, UINT* br);			/* Read data from the file */
++FRESULT ff_read_at (FFFIL* fp, FSIZE_t ofs, void* buff, UINT btr, UINT* br);	/* CartMount: positional read via the cluster link map */
+ FRESULT ff_write (FFFIL* fp, const void* buff, UINT btw, UINT* bw);		/* Write data to the file */
+ FRESULT ff_lseek (FFFIL* fp, FSIZE_t ofs);								/* Move file pointer of the file object */
+ FRESULT ff_truncate (FFFIL* fp);										/* Truncate the file */
+diff --git a/source/fatfs/ff_dev.c b/source/fatfs/ff_dev.c
+index b0bb639..57253a4 100644
+--- a/source/fatfs/ff_dev.c
++++ b/source/fatfs/ff_dev.c
+@@ -11,6 +11,9 @@
+ 
+ #include <sys/param.h>
+ #include <fcntl.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/iosupport.h>
+ 
+ #include "../usbhsfs_manager.h"
+ #include "../usbhsfs_mount.h"
+@@ -165,6 +168,37 @@ static int ffdev_open(struct _reent *r, void *fd, const char *path, int flags, i
+     res = ff_open(file, fs_ctx, path, ffdev_flags);
+     if (res != FR_OK) DEVOPTAB_SET_ERROR(ffdev_translate_error(res));
+ 
++    /* CartMount: large read-only files (game images) get a cluster link map, so seeking anywhere in a
++       fragmented file costs no FAT walk. Without it every backwards seek re-reads the whole cluster chain. */
++    if (res == FR_OK && (flags & O_ACCMODE) == O_RDONLY && file->obj.objsize >= 0x1000000)
++    {
++        DWORD items = 64;
++        DWORD *tbl = malloc(items * sizeof(DWORD));
++        if (tbl)
++        {
++            tbl[0] = items;
++            file->cltbl = tbl;
++            FRESULT lm = ff_lseek(file, CREATE_LINKMAP);
++            if (lm == FR_NOT_ENOUGH_CORE && tbl[0] <= 0x10000)
++            {
++                items = tbl[0];
++                DWORD *bigger = realloc(tbl, items * sizeof(DWORD));
++                if (bigger)
++                {
++                    tbl = bigger;
++                    tbl[0] = items;
++                    file->cltbl = tbl;
++                    lm = ff_lseek(file, CREATE_LINKMAP);
++                }
++            }
++            if (lm != FR_OK)
++            {
++                file->cltbl = NULL;
++                free(tbl);
++            }
++        }
++    }
++
+ end:
+     DEVOPTAB_DEINIT_VARS;
+     DEVOPTAB_RETURN_INT(0);
+@@ -179,7 +213,10 @@ static int ffdev_close(struct _reent *r, void *fd)
+     USBHSFS_LOG_MSG("Closing file from volume \"%s:\".", lun_fs_ctx->name);
+ 
+     /* Close file. */
++    DWORD *cltbl = file->cltbl;
++    file->cltbl = NULL;
+     res = ff_close(file);
++    if (cltbl) free(cltbl);
+     if (res != FR_OK) DEVOPTAB_SET_ERROR_AND_EXIT(ffdev_translate_error(res));
+ 
+     /* Reset file descriptor. */
+@@ -246,6 +283,39 @@ end:
+     DEVOPTAB_RETURN_INT((ssize_t)br);
+ }
+ 
++/* CartMount: positional read (see ff_read_at). */
++static ssize_t ffdev_read_at(struct _reent *r, void *fd, char *ptr, size_t len, u64 offset)
++{
++    UINT br = 0;
++    FRESULT res = FR_OK;
++
++    FFDEV_INIT_FILE_VARS;
++
++    if (!ptr || !len) DEVOPTAB_SET_ERROR_AND_EXIT(EINVAL);
++    if (!(file->flag & FA_READ)) DEVOPTAB_SET_ERROR_AND_EXIT(EBADF);
++
++    res = ff_read_at(file, (FSIZE_t)offset, ptr, (UINT)len, &br);
++    if (res != FR_OK) DEVOPTAB_SET_ERROR(ffdev_translate_error(res));
++
++end:
++    DEVOPTAB_DEINIT_VARS;
++    DEVOPTAB_RETURN_INT((ssize_t)br);
++}
++
++/* Public entry point for CartMount's cm_usb: read `len` bytes at `offset` from an open FAT/exFAT file descriptor.
++   Returns bytes read or -1 (errno set). Does not move the descriptor's file pointer. */
++ssize_t usbHsFsCartMountReadAt(int fd, void *buf, size_t len, u64 offset)
++{
++    __handle *handle = __get_handle(fd);
++    if (!handle || !handle->fileStruct) { errno = EBADF; return -1; }
++    const devoptab_t *dev = devoptab_list[handle->device];
++    if (!dev || dev->read_r != ffdev_read) { errno = ENOSYS; return -1; }
++
++    struct _reent reent = {0};
++    reent.deviceData = dev->deviceData;
++    return ffdev_read_at(&reent, handle->fileStruct, (char*)buf, len, offset);
++}
++
+ static off_t ffdev_seek(struct _reent *r, void *fd, off_t pos, int dir)
+ {
+     off_t offset = 0;
+@@ -673,7 +743,7 @@ static int ffdev_chmod(struct _reent *r, const char *path, mode_t mode)
+     if (!(path = ffdev_get_fixed_path(r, path, lun_fs_ctx->cwd))) DEVOPTAB_EXIT;
+ 
+     /* Change element attributes. */
+-    res = ff_chmod(fs_ctx, path, (BYTE)mode, (BYTE)mode);
++    res = ff_chmod(fs_ctx, path, (BYTE)mode, AM_ARC | AM_SYS | AM_HID | AM_RDO); /* CartMount: set the attributes exactly (so chmod(path, 0) clears read-only) */
+     if (res != FR_OK) DEVOPTAB_SET_ERROR(ffdev_translate_error(res));
+ 
+ end:
+diff --git a/source/fatfs/ffconf.h b/source/fatfs/ffconf.h
+index 22049a8..aac980e 100644
+--- a/source/fatfs/ffconf.h
++++ b/source/fatfs/ffconf.h
+@@ -25,7 +25,7 @@
+ /  ff_findnext(). (0:Disable, 1:Enable 2:Enable with matching altname[] too) */
+ 
+ 
+-#define FF_USE_FASTSEEK	0
++#define FF_USE_FASTSEEK	1	/* CartMount: cluster link map for large read-only image files */
+ /* This option switches fast seek feature. (0:Disable or 1:Enable) */
+ 
+ 
+diff --git a/source/usb_common.h b/source/usb_common.h
+index 8019e3e..edb69a1 100644
+--- a/source/usb_common.h
++++ b/source/usb_common.h
+@@ -19,7 +19,7 @@
+ #define USB_PROTOCOL_USB_ATTACHED_SCSI          0x62
+ 
+ #define USB_XFER_BUF_ALIGNMENT                  0x1000              /* 4 KiB. */
+-#define USB_XFER_BUF_SIZE                       0x100000            /* 1 MiB. */
++#define USB_XFER_BUF_SIZE                       0x40000             /* 256 KiB (CartMount: low-memory sysmodule). */
+ 
+ #define USB_FEATURE_ENDPOINT_HALT               0x00
+ 
+diff --git a/source/usbhsfs_drive.c b/source/usbhsfs_drive.c
+index 5a2839e..8d66378 100644
+--- a/source/usbhsfs_drive.c
++++ b/source/usbhsfs_drive.c
+@@ -528,6 +528,10 @@ end:
+     return success;
+ }
+ 
++/* CartMount: negotiated bulk-in packet size of the last opened drive (512 = USB 2.0 high speed, 1024 = USB 3.x SuperSpeed). */
++static u16 g_cartmount_bulk_in_packet = 0, g_cartmount_bulk_in_burst = 0;
++void usbHsFsCartMountGetLinkInfo(u16 *max_packet, u16 *max_burst) { if (max_packet) *max_packet = g_cartmount_bulk_in_packet; if (max_burst) *max_burst = g_cartmount_bulk_in_burst; }
++
+ static bool usbHsFsDriveGetEndpointSession(UsbHsClientIfSession *usb_if_session, UsbHsClientEpSession *usb_ep_session, bool input, u8 ep_addr)
+ {
+     if (!usb_if_session || !usbHsIfIsActive(usb_if_session) || !usb_ep_session) return false;
+@@ -542,6 +546,7 @@ static bool usbHsFsDriveGetEndpointSession(UsbHsClientIfSession *usb_if_session,
+         if (ep_desc->bLength && ((!ep_addr && ((input && (ep_desc->bEndpointAddress & USB_ENDPOINT_IN)) || (!input && !(ep_desc->bEndpointAddress & USB_ENDPOINT_IN)))) || \
+             (ep_addr && ep_desc->bEndpointAddress == ep_addr)) && (ep_desc->bmAttributes & USB_TRANSFER_TYPE_MASK) == USB_TRANSFER_TYPE_BULK)
+         {
++            if (input) { g_cartmount_bulk_in_packet = ep_desc->wMaxPacketSize; g_cartmount_bulk_in_burst = max_burst; }
+             Result rc = usbHsIfOpenUsbEp(usb_if_session, usb_ep_session, 1, ep_desc->wMaxPacketSize, ep_desc);
+             if (R_FAILED(rc))
+             {

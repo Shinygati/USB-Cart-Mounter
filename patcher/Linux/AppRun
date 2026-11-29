@@ -1,0 +1,4 @@
+#!/bin/sh
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
+exec "$HERE/usr/bin/USBCartMounter-Linux" "$@"
