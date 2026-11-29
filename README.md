@@ -16,9 +16,9 @@ This was a personal project for my own console. It's built for firmware **23.5.0
 
 - A Switch running Atmosphère 23.5.0, booted via hekate.
 - A USB drive formatted as exFAT.
-- The console's `prod.keys` (you must dump this file yourself) at `sd:/prod.keys`. USBCart
-  will not mount any image without a valid key file. `prod.keys` is specific to your
-  console and must not be shared.
+- The console's `prod.keys` (you must dump this file yourself) at `sd:/prod.keys`.
+- USBCart will not mount any image without a valid key file.
+- `prod.keys` is specific to your console and must not be shared.
 
 ## Features
 
