@@ -17,10 +17,12 @@ if [ ! -f "$DEP/Makefile" ]; then
     (cd "$HERE" && mkdir -p deps)
     bash "$HERE/../common/fetch_dependency.sh" DarkMatterCore/libusbhsfs "$LIBUSBHSFS_COMMIT" "$DEP"
 fi
-if ! git -C "$DEP" apply --no-index --reverse --check "$HERE/libusbhsfs-cartmount.patch" >/dev/null 2>&1; then
-    git -C "$DEP" apply --no-index --check "$HERE/libusbhsfs-cartmount.patch"
-    git -C "$DEP" apply --no-index "$HERE/libusbhsfs-cartmount.patch"
-fi
+for patch_file in "$HERE/libusbhsfs-cartmount.patch" "$HERE/libusbhsfs-usb-compat.patch"; do
+    if ! git -C "$DEP" apply --no-index --reverse --check "$patch_file" >/dev/null 2>&1; then
+        git -C "$DEP" apply --no-index --check "$patch_file"
+        git -C "$DEP" apply --no-index "$patch_file"
+    fi
+done
 if [ -f "$DEP/.usbcart-source-commit" ]; then
     # The source archive has no Git history. Use its pinned provenance in version strings.
     sed -i -e 's/^LIB_BRANCH[[:space:]]*:=.*/LIB_BRANCH := usbcart/' \

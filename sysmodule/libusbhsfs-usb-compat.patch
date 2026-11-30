@@ -1,0 +1,78 @@
+diff --git a/source/usbhsfs_scsi.c b/source/usbhsfs_scsi.c
+index 56bb0f9..528c0e0 100644
+--- a/source/usbhsfs_scsi.c
++++ b/source/usbhsfs_scsi.c
+@@ -251,10 +251,9 @@ typedef struct {
+     char vendor_id[0x8];
+     char product_id[0x10];
+     char product_revision[0x4];
+-    char serial_number[0x8];
+ } ScsiInquiryStandardData;
+ 
+-LIB_ASSERT(ScsiInquiryStandardData, 0x2C);
++LIB_ASSERT(ScsiInquiryStandardData, 0x24);
+ 
+ /// Reference: https://www.seagate.com/files/staticfiles/support/docs/manual/Interface%20manuals/100293068j.pdf (page 510).
+ typedef struct {
+@@ -387,10 +386,6 @@ bool usbHsFsScsiStartDriveLogicalUnit(UsbHsFsDriveLogicalUnitContext *lun_ctx)
+ 
+     ScsiInquiryStandardData inquiry_data = {0};
+ 
+-    u8 inquiry_vpd_buf[0x110] = {0};
+-    char *serial_number = NULL;
+-    u16 serial_number_length = 0;
+-
+     ScsiModeParameterHeader6 mode_parameter_header_6 = {0};
+     ScsiModeParameterHeader10 mode_parameter_header_10 = {0};
+ 
+@@ -414,31 +409,10 @@ bool usbHsFsScsiStartDriveLogicalUnit(UsbHsFsDriveLogicalUnitContext *lun_ctx)
+ 
+     USBHSFS_LOG_DATA(&inquiry_data, sizeof(ScsiInquiryStandardData), "Standard Inquiry data (interface %d, LUN %u):", drive_ctx->usb_if_id, lun);
+ 
+-    /* Send Unit Serial Number VPD Inquiry SCSI command. */
+-    /* We'll first retrieve the Unit Serial Number VPD page header (in order to get the serial number length), then we'll retrieve the full VPD page. */
+-    if (usbHsFsScsiSendInquiryCommand(drive_ctx, lun, true, ScsiInquiryVitalProductDataPageCode_UnitSerialNumber, sizeof(ScsiInquiryUnitSerialNumberPageHeader), inquiry_vpd_buf))
+-    {
+-        USBHSFS_LOG_DATA(inquiry_vpd_buf, sizeof(ScsiInquiryUnitSerialNumberPageHeader), "Unit Serial Number VPD Inquiry data (partial) (interface %d, LUN %u):", drive_ctx->usb_if_id, lun);
+-
+-        serial_number_length = ((ScsiInquiryUnitSerialNumberPageHeader*)inquiry_vpd_buf)->page_length;
+-        u16 page_length = (sizeof(ScsiInquiryUnitSerialNumberPageHeader) + serial_number_length);
+-
+-        if (serial_number_length && usbHsFsScsiSendInquiryCommand(drive_ctx, lun, true, ScsiInquiryVitalProductDataPageCode_UnitSerialNumber, page_length, inquiry_vpd_buf))
+-        {
+-            USBHSFS_LOG_DATA(inquiry_vpd_buf, page_length, "Unit Serial Number VPD Inquiry data (full) (interface %d, LUN %u):", drive_ctx->usb_if_id, lun);
+-
+-            /* Update serial number parameters. */
+-            serial_number = (char*)(inquiry_vpd_buf + sizeof(ScsiInquiryUnitSerialNumberPageHeader));
+-            serial_number_length = strnlen(serial_number, serial_number_length);
+-        }
+-    }
+-
+-    if (!serial_number || !*serial_number || !serial_number_length)
+-    {
+-        /* Use the serial number from the standard Inquiry command as a fallback. */
+-        serial_number = inquiry_data.serial_number;
+-        serial_number_length = strnlen(serial_number, sizeof(inquiry_data.serial_number));
+-    }
++    /* Serial numbers are optional metadata. Some USB bridges stall on VPD page 0x80,
++     * so do not issue serial-number inquiries during drive initialization.
++     * The manager can still use the USB device descriptor serial when available.
++     * Compatibility fix based on the mrdude/snuffbot1 driver contribution. */
+ 
+     /* Check if we're dealing with an available Direct Access Block device. */
+     if (inquiry_data.peripheral_qualifier != ScsiInquiryPeripheralQualifier_Connected || inquiry_data.peripheral_device_type != ScsiInquiryPeripheralDeviceType_DirectAccessBlock)
+@@ -573,12 +547,8 @@ bool usbHsFsScsiStartDriveLogicalUnit(UsbHsFsDriveLogicalUnitContext *lun_ctx)
+     memcpy(lun_ctx->product_id, inquiry_data.product_id, sizeof(inquiry_data.product_id));
+     usbHsFsUtilsTrimString(lun_ctx->product_id);
+ 
+-    /* We'll only copy the serial number string if it holds printable data. */
+-    if (usbHsFsUtilsIsAsciiString(serial_number, serial_number_length))
+-    {
+-        snprintf(lun_ctx->serial_number, MAX_ELEMENTS(lun_ctx->serial_number), "%.*s", (int)serial_number_length, serial_number);
+-        usbHsFsUtilsTrimString(lun_ctx->serial_number);
+-    }
++    /* Leave the optional SCSI serial empty; USB descriptor metadata is unaffected. */
++    lun_ctx->serial_number[0] = '\0';
+ 
+     lun_ctx->long_lba = long_lba;
+     lun_ctx->block_count = block_count;

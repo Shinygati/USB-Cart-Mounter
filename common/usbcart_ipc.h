@@ -23,7 +23,7 @@ extern "C" {
 
 typedef enum {
     UsbCartCmd_GetCardStatus = 16,  /* out buffer UsbCartCardStatus                                       */
-    UsbCartCmd_Insert        = 17,  /* in buffer path ("umsN:/..."), out buffer UsbCartCardStatus          */
+    UsbCartCmd_Insert        = 17,  /* in USB or sdmc:/games image path, out buffer UsbCartCardStatus     */
     UsbCartCmd_Eject         = 18,  /*                                                                 */
     UsbCartCmd_GetCardInfo   = 19,  /* out buffer UsbCartCardInfo                         (FS hook)        */
     UsbCartCmd_ReadCard      = 20,  /* in u64 offset, in u32 generation, out buffer   (FS hook)        */

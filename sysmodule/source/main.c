@@ -41,6 +41,7 @@ void usbHsFsCartMountGetLinkInfo(u16 *max_packet, u16 *max_burst);
 #include "usbcart_mount.h"
 #include "usbcart_container.h"
 #include "usbcart_ncakey.h"
+#include "image_storage.h"
 
 /* Room for bounded Zstandard windows and NCZ block caches. */
 #define INNER_HEAP_SIZE  0x2000000
@@ -115,6 +116,8 @@ static u32   g_image_generation = 0;
 static u64   g_image_size = 0;
 static char  g_image_path[CM_PATH_MAX];
 static char  g_image_device[32];
+static UsbCartImageFile g_image_file = { .first_fd = -1, .active_fd = -1 };
+static bool g_sd_io_active;
 static int   g_aux_fd = -1;
 static char  g_aux_path[CM_PATH_MAX];
 static bool  g_keep_awake = false;
@@ -123,6 +126,8 @@ static Result g_last_result = 0;
 
 /* USB Cart Mounter card (usbcart_card.inc). */
 static void usbcartCardDropLocked(const char *why);
+static Result usbcartOpenImageLocked(const char *path);
+static int usbcartImageRead(void *user, uint64_t offset, void *buf, size_t size);
 
 /* Card reads can run on behalf of FS. Log through a worker so they never call
  * back into FS while it waits for cm_usb. Overflow drops the oldest log line. */
@@ -188,11 +193,43 @@ static bool isUsbPath(const char *path) {
     return true;
 }
 
+/* SD IPC must never hold the lock that FS's GetCardInfo callback needs. Mutating
+ * operations wait with that lock released; status queries remain available. */
+static void waitImageIoLocked(void) {
+    while (g_sd_io_active) {
+        mutexUnlock(&g_lock);
+        svcSleepThread(1000000);
+        mutexLock(&g_lock);
+    }
+}
+static bool beginImageIoLocked(const char *path) {
+    waitImageIoLocked();
+    if (!usbcartSdGamesPath(path)) return false;
+    g_sd_io_active = true;
+    mutexUnlock(&g_lock);
+    return true;
+}
+static void endImageIoLocked(bool unlocked) {
+    if (!unlocked) return;
+    mutexLock(&g_lock);
+    g_sd_io_active = false;
+}
+
+static int64_t usbcartPhysicalRead(int fd, void *buffer, size_t size, uint64_t offset) {
+    if (isUsbPath(g_image_path)) {
+        ssize_t count = usbHsFsCartMountReadAt(fd, buffer, size, offset);
+        if (count >= 0 || errno != ENOSYS) return count;
+    }
+    if (lseek(fd, (off_t)offset, SEEK_SET) < 0) return -1;
+    return read(fd, buffer, size);
+}
+
 /* Set from libusbhsfs' callback thread when the image's drive disappears. */
 static volatile bool g_drive_lost = false;
 
 
 static void forgetImageLocked(void) {
+    usbcartImageFileForget(&g_image_file);
     g_image_fd = -1;
     g_image_size = 0;
     g_image_path[0] = 0;
@@ -204,12 +241,12 @@ static void forgetImageLocked(void) {
 static void dropIfLostLocked(void) {
     if (g_drive_lost) {
         g_drive_lost = false;
-        if (g_image_fd >= 0) {
+        if (g_image_fd >= 0 && isUsbPath(g_image_path)) {
             logLine("image dropped (drive removed): %s", g_image_path);
             forgetImageLocked();
             g_keep_awake = false;
+            usbcartCardDropLocked("USB drive removed");
         }
-        usbcartCardDropLocked("USB drive removed");
         if (g_aux_fd >= 0) {
             logLine("aux file dropped (drive removed): %s", g_aux_path);
             g_aux_fd = -1;
@@ -224,10 +261,13 @@ static void lockState(void) {
 }
 
 static void closeImageLocked(const char *why) {
+    waitImageIoLocked();
     usbcartCardDropLocked(why);
     g_keep_awake = false;
     if (g_image_fd >= 0) {
-        close(g_image_fd);
+        const bool unlocked = beginImageIoLocked(g_image_path);
+        usbcartImageFileClose(&g_image_file);
+        endImageIoLocked(unlocked);
         logLine("image closed (%s): %s", why, g_image_path);
     }
     g_image_fd = -1;
@@ -260,7 +300,7 @@ static void onUsbChange(const UsbHsFsDevice *devices, u32 count, void *user) {
     }
     if (count == 0 && g_aux_fd >= 0) g_drive_lost = true;
     const char *dev = g_image_device;
-    if (dev[0] == 0) return;
+    if (dev[0] == 0 || strncmp(dev, "ums", 3)) return;
     bool still_there = false;
     for (u32 i = 0; i < count; i++) {
         if (strcmp(devices[i].name, dev) == 0) { still_there = true; break; }
@@ -281,7 +321,7 @@ static void awakeThreadFunc(void *arg) {
     while (true) {
         svcSleepThread(15ULL * 1000000000ULL);
         lockState();
-        const bool want = g_keep_awake && g_image_fd >= 0;
+        const bool want = g_keep_awake && g_image_fd >= 0 && isUsbPath(g_image_path);
         mutexUnlock(&g_lock);
         if (!want) continue;
         if (!serviceIsActive(&idle_service)) {
@@ -366,7 +406,7 @@ static void cmdListDevices(const IpcRequest *req, IpcResponse *resp) {
 static void cmdReadDirectory(const IpcRequest *req, IpcResponse *resp) {
     char path[CM_PATH_MAX];
     if (!copyPathArg(req, 0, path, sizeof(path)) || req->num_out_bufs < 1 || req->data_size < 4) { resp->rc = CM_RESULT(CmUsbErr_BadArg); return; }
-    if (!isUsbPath(path)) { resp->rc = CM_RESULT(CmUsbErr_BadPath); return; }
+    if (!isUsbPath(path) && !usbcartSdGamesPath(path)) { resp->rc = CM_RESULT(CmUsbErr_BadPath); return; }
 
     u32 offset;
     memcpy(&offset, req->data, sizeof(offset));
@@ -411,44 +451,8 @@ static void cmdOpenImage(const IpcRequest *req, IpcResponse *resp) {
     if (!isUsbPath(path)) { resp->rc = CM_RESULT(CmUsbErr_BadPath); logLine("open: not a USB path: %s", path); return; }
 
     lockState();
-    closeImageLocked("replaced");
-
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) {
-        g_last_errno = errno;
-        g_last_result = resp->rc = CM_RESULT(CmUsbErr_OpenFailed);
-        logLine("open failed: %s (errno %d)", path, errno);
-        mutexUnlock(&g_lock);
-        return;
-    }
-    /* libusbhsfs' FAT/exFAT driver does not implement fstat(): use stat() on the path, then lseek() as a fallback. */
-    s64 size = -1;
-    struct stat st;
-    if (stat(path, &st) == 0 && st.st_size > 0) {
-        size = st.st_size;
-    } else {
-        const off_t end = lseek(fd, 0, SEEK_END);
-        if (end > 0) size = end;
-        lseek(fd, 0, SEEK_SET);
-    }
-    if (size <= 0) {
-        g_last_errno = errno;
-        close(fd);
-        g_last_result = resp->rc = CM_RESULT(CmUsbErr_OpenFailed);
-        logLine("could not get size of %s (errno %d)", path, g_last_errno);
-        mutexUnlock(&g_lock);
-        return;
-    }
-
-    g_image_fd   = fd;
-    g_image_size = (u64)size;
-    snprintf(g_image_path, sizeof(g_image_path), "%s", path);
-    const char *colon = strchr(path, ':');
-    memset(g_image_device, 0, sizeof(g_image_device));
-    memcpy(g_image_device, path, colon - path + 1);
-    g_image_generation++;
-    g_last_result = 0;
-
+    g_last_result = resp->rc = usbcartOpenImageLocked(path);
+    if (R_FAILED(resp->rc)) { mutexUnlock(&g_lock); return; }
     CmUsbImageInfo info = { .size = g_image_size, .generation = g_image_generation };
     logLine("image opened: %s (%llu bytes, gen %u)", path, (unsigned long long)g_image_size, g_image_generation);
     mutexUnlock(&g_lock);
@@ -460,6 +464,7 @@ static void cmdCloseImage(const IpcRequest *req, IpcResponse *resp) {
     u32 gen = 0;
     if (req->data_size >= 4) memcpy(&gen, req->data, 4);
     lockState();
+    waitImageIoLocked();
     if (g_image_fd >= 0 && (gen == 0 || gen == g_image_generation)) closeImageLocked("requested");
     g_keep_awake = false;
     mutexUnlock(&g_lock);
@@ -474,31 +479,21 @@ static void cmdReadImage(const IpcRequest *req, IpcResponse *resp) {
     size_t size = req->out_buf_sizes[0];
 
     lockState();
+    waitImageIoLocked();
     if (g_image_fd < 0)                         { resp->rc = CM_RESULT(CmUsbErr_NotOpen);    mutexUnlock(&g_lock); return; }
     if (in.generation != g_image_generation)    { resp->rc = CM_RESULT(CmUsbErr_StaleImage); mutexUnlock(&g_lock); return; }
     if (in.offset >= g_image_size)              { resp->rc = CM_RESULT(CmUsbErr_BadArg);     mutexUnlock(&g_lock); return; }
-    if (in.offset + size > g_image_size) size = g_image_size - in.offset;
+    if (size > g_image_size - in.offset) size = g_image_size - in.offset;
 
-    /* Positional read through the cluster link map: one USB request per contiguous run instead of one per cluster
-       (and no FAT walk). Falls back to seek + read if the fast path is unavailable. */
-    size_t done = 0;
-    while (done < size) {
-        ssize_t r = usbHsFsCartMountReadAt(g_image_fd, dst + done, size - done, in.offset + done);
-        if (r < 0 && errno == ENOSYS) {
-            if (lseek(g_image_fd, (off_t)(in.offset + done), SEEK_SET) < 0) { g_last_errno = errno; break; }
-            r = read(g_image_fd, dst + done, size - done);
-        }
-        if (r <= 0) { g_last_errno = errno; break; }
-        done += (size_t)r;
-    }
-    if (done != size) {
+    const bool succeeded = usbcartImageRead(NULL, in.offset, dst, size) == 0;
+    if (!succeeded) {
         resp->rc = CM_RESULT(CmUsbErr_ReadFailed);
-        logLine("read failed @0x%llx size 0x%zx (got 0x%zx, errno %d)", (unsigned long long)in.offset, size, done, g_last_errno);
+        logLine("read failed @0x%llx size 0x%zx (errno %d)", (unsigned long long)in.offset, size, g_last_errno);
     }
     mutexUnlock(&g_lock);
 
     if (R_SUCCEEDED(resp->rc)) {
-        u64 out = done;
+        u64 out = size;
         ipcRespondData(resp, &out, sizeof(out));
     }
 }
@@ -751,6 +746,7 @@ int main(int argc, char **argv) {
     /* Drives may have changed while the console was off: start with a fresh game list. */
     remove(GAMES_CACHE_PATH);
     remove(USBCART_GAMES_CACHE_PATH);
+    remove("sdmc:/config/usbcart/sd_games_cache.txt");
     /* No virtual card survives a reboot (auto-mount re-inserts it once the drive is up). */
     remove("sdmc:" USBCART_LAYOUT_PATH);
 

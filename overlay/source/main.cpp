@@ -20,6 +20,7 @@
 #include <cstdlib>
 
 #include "usbcart_ipc.h"
+#include "usbcart_image_path.h"
 
 namespace {
 
@@ -62,6 +63,8 @@ namespace {
 
     /* Display name: no extension, no [..] / (..) tags. */
     std::string DisplayName(const char *file) {
+        UsbCartImageName parsed;
+        if (usbcartImageName(file, &parsed)) file = parsed.image_name;
         std::string out;
         int depth = 0;
         for (const char *p = file; *p; p++) {
@@ -277,6 +280,20 @@ namespace {
 
     constexpr const char *ConfigDir     = "sdmc:/config/usbcart";
     constexpr const char *AutoMountPath = "sdmc:/config/usbcart/automount.txt";
+    constexpr const char *SourcePath = "sdmc:/config/usbcart/source.txt";
+    bool g_sd_source = false;
+    bool g_source_loaded = false;
+
+    void LoadSource() {
+        if (g_source_loaded) return;
+        g_source_loaded = true;
+        if (FILE *f = fopen(SourcePath, "rb")) { g_sd_source = fgetc(f) == '1'; fclose(f); }
+    }
+    void SaveSource() {
+        mkdir("sdmc:/config", 0777);
+        mkdir(ConfigDir, 0777);
+        if (FILE *f = fopen(SourcePath, "wb")) { fputc(g_sd_source ? '1' : '0', f); fclose(f); }
+    }
 
     std::string ReadAutoMount() {
         FILE *f = fopen(AutoMountPath, "rb");
@@ -314,22 +331,50 @@ namespace {
     bool g_scanned = false;
     bool g_has_exfat = false;
     bool g_has_other_fs = false;
+    bool g_sd_available = false;
     std::string g_folder;   /* overlay's current folder, relative to the drive root ("" = top) */
     std::string g_focus_target;  /* after going up, the child folder to re-focus ("" = none) */
     bool g_focus_first = false;  /* after entering a folder, focus its first entry */
 
     std::string ImageType(const char *name) {
-        const size_t n = std::strlen(name);
-        if (n < 4) return "";
-        if (!strcasecmp(name+n-4, ".nsp")) return "NSP";
-        if (!strcasecmp(name+n-4, ".nsz")) return "NSZ";
-        if (!strcasecmp(name+n-4, ".xci")) return "XCI";
-        if (!strcasecmp(name+n-4, ".xcz")) return "XCZ";
-        return "";
+        UsbCartImageName parsed;
+        if (!usbcartImageName(name, &parsed)) return "";
+        std::string type = parsed.extension + 1;
+        for (auto &c : type) c = (char)std::toupper((unsigned char)c);
+        return type;
     }
 
     bool IsSupportedImage(const char *name) {
         return !ImageType(name).empty();
+    }
+
+    /* Match all parts before showing a single entry; never list part 1+ as games. */
+    bool SplitSize(const std::vector<CmDirEntry> &entries, const UsbCartImageName &name, u64 &size) {
+        bool seen[USBCART_MAX_IMAGE_PARTS] = {};
+        u64 sizes[USBCART_MAX_IMAGE_PARTS] = {};
+        unsigned highest = 0;
+        for (const auto &entry : entries) {
+            unsigned index;
+            if (!name.prefix[0]) {
+                if (!usbcartNumber(entry.name, &index)) continue;
+            } else {
+                UsbCartImageName candidate;
+                if (!usbcartImageName(entry.name, &candidate) || !candidate.split ||
+                    !usbcartAsciiEqual(candidate.image_name, name.image_name) || !usbcartAsciiEqual(candidate.prefix, name.prefix)) continue;
+                index = candidate.index;
+            }
+            char expected[256];
+            if (!usbcartPartName(&name, index, expected, sizeof(expected)) || !usbcartAsciiEqual(entry.name, expected) ||
+                seen[index] || entry.is_dir || !entry.size) return false;
+            seen[index] = true; sizes[index] = entry.size;
+            highest = std::max(highest, index);
+        }
+        size = 0;
+        for (unsigned i = 0; i <= highest; i++) {
+            if (!seen[i] || sizes[i] > (u64)INT64_MAX - size) return false;
+            size += sizes[i];
+        }
+        return true;
     }
 
     void ScanDir(const std::string &dir, int depth, std::vector<Game> &out) {
@@ -337,23 +382,36 @@ namespace {
         std::vector<CmDirEntry> entries;
         if (R_FAILED(UsbReadDirectory(dir, entries))) return;
         for (const auto &e : entries) {
+            if (out.size() >= 1000) break;
             if (e.name[0] == '.') continue;
-            if (e.is_dir) {
+            UsbCartImageName name;
+            const bool image = usbcartImageName(e.name, &name);
+            if (e.is_dir && !image) {
                 if (strcasecmp(e.name, "cartmount_cache") == 0 || strcasecmp(e.name, "System Volume Information") == 0 ||
                     strcasecmp(e.name, "$RECYCLE.BIN") == 0) continue;
                 ScanDir(JoinPath(dir, e.name), depth + 1, out);
                 continue;
             }
-            if (!IsSupportedImage(e.name)) continue;
+            if (!image || (name.split && name.index)) continue;
             u64 tid = 0;
             if (TitleIdFromName(e.name, &tid) && (tid & 0xFFF) != 0) continue; /* update (..800) or DLC */
             if (std::strstr(e.name, "[UPD]") || std::strstr(e.name, "[DLC]")) continue;
-            out.push_back(Game{ JoinPath(dir, e.name), DisplayName(e.name), e.size });
+            u64 size = e.size;
+            if (e.is_dir) {
+                if (name.split) continue;
+                std::vector<CmDirEntry> parts;
+                if (R_FAILED(UsbReadDirectory(JoinPath(dir, e.name), parts))) continue;
+                name.split = 1; name.prefix[0] = 0; name.width = 1;
+                for (const auto &part : parts) if (!strcmp(part.name, "00")) name.width = 2;
+                if (!SplitSize(parts, name, size)) continue;
+            } else if (name.split && !SplitSize(entries, name, size)) continue;
+            out.push_back(Game{ JoinPath(dir, e.name), DisplayName(e.name), size });
         }
     }
 
     /* Path relative to its drive root: "ums0:/RPG/game.nsp" -> "RPG/game.nsp". */
     std::string RelToDrive(const std::string &path) {
+        if (path.compare(0, 12, "sdmc:/games/") == 0) return path.substr(12);
         const size_t slash = path.find('/');
         return slash == std::string::npos ? path : path.substr(slash + 1);
     }
@@ -396,11 +454,11 @@ namespace {
     /* The list is cached on the SD card. cm_usb deletes the cache at boot and whenever a USB drive
        is connected or removed, so the drives are only scanned the first time after a reboot, after a
        drive change, or with "Rescan USB drives". */
-    constexpr const char *GamesCachePath = "sdmc:/config/usbcart/games_cache.txt";
-    constexpr const char *GamesCacheMagic = "USBCART-GAMES 1";
+    const char *GamesCachePath() { return g_sd_source ? "sdmc:/config/usbcart/sd_games_cache.txt" : "sdmc:/config/usbcart/games_cache.txt"; }
+    constexpr const char *GamesCacheMagic = "USBCART-GAMES 2";
 
     bool LoadGamesCache() {
-        FILE *f = std::fopen(GamesCachePath, "r");
+        FILE *f = std::fopen(GamesCachePath(), "r");
         if (!f) return false;
         char line[CM_PATH_MAX + 64];
         int exfat = 0, other = 0;
@@ -413,6 +471,7 @@ namespace {
             *tab = 0;
             char *path = tab + 1;
             path[std::strcspn(path, "\r\n")] = 0;
+            if (g_sd_source ? !usbcartSdGamesPath(path) : std::strncmp(path, "ums", 3) != 0) { ok = false; break; }
             games.push_back(Game{ path, DisplayName(BaseName(path).c_str()), std::strtoull(line, nullptr, 10) });
         }
         std::fclose(f);
@@ -420,13 +479,14 @@ namespace {
         g_games.swap(games);
         g_has_exfat = exfat != 0;
         g_has_other_fs = other != 0;
+        g_sd_available = g_sd_source;
         return true;
     }
 
     void SaveGamesCache() {
         mkdir("sdmc:/config", 0777);
         mkdir("sdmc:/config/usbcart", 0777);
-        FILE *f = std::fopen(GamesCachePath, "w");
+        FILE *f = std::fopen(GamesCachePath(), "w");
         if (!f) return;
         std::fprintf(f, "%s exfat=%d other=%d\n", GamesCacheMagic, g_has_exfat ? 1 : 0, g_has_other_fs ? 1 : 0);
         for (const auto &g : g_games) std::fprintf(f, "%llu\t%s\n", (unsigned long long)g.size, g.path.c_str());
@@ -437,9 +497,17 @@ namespace {
         if (!force && LoadGamesCache()) { g_scanned = true; return; }
         g_games.clear();
         g_has_exfat = g_has_other_fs = false;
+        g_sd_available = false;
         std::vector<CmUsbDevice> devices;
-        bool listed = R_SUCCEEDED(UsbListDevices(devices));
-        if (listed) {
+        bool listed = false;
+        if (g_sd_source) {
+            std::vector<CmDirEntry> entries;
+            g_sd_available = R_SUCCEEDED(UsbReadDirectory("sdmc:/games", entries));
+            if (g_sd_available) ScanDir("sdmc:/games", 0, g_games);
+        } else {
+            listed = R_SUCCEEDED(UsbListDevices(devices));
+        }
+        if (!g_sd_source && listed) {
             for (const auto &d : devices) {
                 if (d.fs_type != FsTypeExfat) { g_has_other_fs = true; continue; }
                 g_has_exfat = true;
@@ -449,7 +517,7 @@ namespace {
         Deduplicate(g_games);
         std::sort(g_games.begin(), g_games.end(), [](const Game &a, const Game &b) { return strcasecmp(a.name.c_str(), b.name.c_str()) < 0; });
         g_scanned = true;
-        if (listed && !devices.empty()) SaveGamesCache();  /* never cache "no drive yet" */
+        if (g_sd_available || (listed && !devices.empty())) SaveGamesCache();
     }
 
     std::string g_message;   /* result of the last action, if the sysmodule has none */
@@ -604,6 +672,7 @@ namespace {
             }
         public:
             tsl::elm::Element *createUI() override {
+                LoadSource();
                 auto *frame = new tsl::elm::OverlayFrame("USB Cart Mounter", APP_VERSION);
                 auto *list  = new tsl::elm::List();
 
@@ -633,7 +702,7 @@ namespace {
 
                 /* On/off: off stops cm_usb so the drive is free for other apps (DBI, ...). */
                 const bool running = UsbRunning();
-                auto *power = new tsl::elm::ToggleListItem("USB drive (cm_usb)", running);
+                auto *power = new tsl::elm::ToggleListItem("Storage service (cm_usb)", running);
                 power->setStateChangedListener([this](bool on) {
                     if (!on) {
                         UsbCartEject();
@@ -649,6 +718,17 @@ namespace {
                 });
                 list->addItem(power);
 
+                auto *source = new tsl::elm::ListItem("Game source", g_sd_source ? "MicroSD (sd:/games)" : "USB hard drive");
+                source->setClickListener([this](u64 keys) {
+                    if (!(keys & HidNpadButton_A)) return false;
+                    g_sd_source = !g_sd_source;
+                    SaveSource();
+                    g_games.clear(); g_folder.clear(); g_focus_target = "Game source"; g_focus_first = false;
+                    g_scanned = false; m_rebuild_pending = true;
+                    return true;
+                });
+                list->addItem(source);
+
                 if (!g_scanned) ScanGames();
 
                 m_auto_path = ReadAutoMount();
@@ -663,16 +743,18 @@ namespace {
 
                 char header[96];
                 if (g_folder.empty())
-                    std::snprintf(header, sizeof(header), "Games on USB (%zu)  -  Y: auto-mount at boot", g_games.size());
+                    std::snprintf(header, sizeof(header), "Games on %s (%zu)  -  Y: auto-mount at boot", g_sd_source ? "MicroSD" : "USB", g_games.size());
                 else
                     std::snprintf(header, sizeof(header), "/%.*s  -  Y: auto-mount at boot", (int)(g_folder.size() - 1), g_folder.c_str());
                 list->addItem(new tsl::elm::CategoryHeader(header));
 
                 if (!running) {
-                    list->addItem(new tsl::elm::ListItem("USB is off: the drive is free for other apps"));
-                } else if (!g_has_exfat && g_has_other_fs) {
+                    list->addItem(new tsl::elm::ListItem("Storage service is off"));
+                } else if (g_sd_source && !g_sd_available) {
+                    list->addItem(new tsl::elm::ListItem("Cannot read sd:/games - create the games folder"));
+                } else if (!g_sd_source && !g_has_exfat && g_has_other_fs) {
                     list->addItem(new tsl::elm::ListItem("Drive is not exFAT (only exFAT is supported)"));
-                } else if (!g_has_exfat) {
+                } else if (!g_sd_source && !g_has_exfat) {
                     list->addItem(new tsl::elm::ListItem("No exFAT USB drive found"));
                 } else if (g_games.empty()) {
                     list->addItem(new tsl::elm::ListItem("No NSP/NSZ/XCI/XCZ images found"));
@@ -758,7 +840,7 @@ namespace {
                     m_item_info.push_back(info);
                 }
 
-                auto *rescan = new tsl::elm::ListItem("Rescan USB drives");
+                auto *rescan = new tsl::elm::ListItem(g_sd_source ? "Rescan sd:/games" : "Rescan USB drives");
                 rescan->setClickListener([this](u64 keys) {
                     if (keys & HidNpadButton_A) { m_rebuild_pending = true; m_force_scan = true; g_scanned = false; g_folder.clear(); return true; }
                     return false;

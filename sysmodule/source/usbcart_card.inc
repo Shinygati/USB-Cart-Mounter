@@ -112,6 +112,7 @@ static void usbcartSetMessage(const char *msg) {
 }
 
 static void usbcartCardDropLocked(const char *why) {
+    waitImageIoLocked();
     if (g_usbcart_layout == NULL) return;
     free(g_usbcart_layout);
     usbcart_container_close(g_usbcart_container);
@@ -128,19 +129,13 @@ static void usbcartCardDropLocked(const char *why) {
 /* UsbCartSource over the open image fd (lock held by the caller). */
 static int usbcartImageRead(void *user, uint64_t offset, void *buf, size_t size) {
     (void)user;
+    waitImageIoLocked();
     if (g_image_fd < 0) return -1;
-    u8 *dst = (u8 *)buf;
-    size_t done = 0;
-    while (done < size) {
-        ssize_t r = usbHsFsCartMountReadAt(g_image_fd, dst + done, size - done, offset + done);
-        if (r < 0 && errno == ENOSYS) {
-            if (lseek(g_image_fd, (off_t)(offset + done), SEEK_SET) < 0) { g_last_errno = errno; return -1; }
-            r = read(g_image_fd, dst + done, size - done);
-        }
-        if (r <= 0) { g_last_errno = errno; return -1; }
-        done += (size_t)r;
-    }
-    return 0;
+    const bool unlocked = beginImageIoLocked(g_image_path);
+    int result = usbcartImageFileRead(&g_image_file, offset, buf, size, usbcartPhysicalRead);
+    if (result) g_last_errno = errno;
+    endImageIoLocked(unlocked);
+    return result;
 }
 
 static bool usbcartIsExfatDevice(const char *path) {
@@ -158,27 +153,20 @@ static bool usbcartIsExfatDevice(const char *path) {
 }
 
 static bool usbcartHasExtension(const char *path, const char *extension) {
-    const size_t n = strlen(path);
-    return n >= 4 && strcasecmp(path + n - 4, extension) == 0;
+    UsbCartImageName name;
+    return usbcartImageName(path, &name) && !strcmp(name.extension, extension);
 }
 
 /* Opens `path` as the image (same slot CartMount v1's ams.mitm uses). */
 static Result usbcartOpenImageLocked(const char *path) {
     closeImageLocked("replaced by virtual card");
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) { g_last_errno = errno; return CM_RESULT(CmUsbErr_OpenFailed); }
-    s64 size = -1;
-    struct stat st;
-    if (stat(path, &st) == 0 && st.st_size > 0) {
-        size = st.st_size;
-    } else {
-        const off_t end = lseek(fd, 0, SEEK_END);
-        if (end > 0) size = end;
-        lseek(fd, 0, SEEK_SET);
-    }
-    if (size <= 0) { g_last_errno = errno; close(fd); return CM_RESULT(CmUsbErr_OpenFailed); }
-    g_image_fd   = fd;
-    g_image_size = (u64)size;
+    const bool unlocked = beginImageIoLocked(path);
+    const int opened = usbcartImageFileOpen(&g_image_file, path);
+    if (opened) g_last_errno = errno;
+    endImageIoLocked(unlocked);
+    if (opened) return CM_RESULT(CmUsbErr_OpenFailed);
+    g_image_fd   = g_image_file.first_fd;
+    g_image_size = g_image_file.size;
     snprintf(g_image_path, sizeof(g_image_path), "%s", path);
     const char *colon = strchr(path, ':');
     memset(g_image_device, 0, sizeof(g_image_device));
@@ -199,20 +187,20 @@ static Result usbcartInsertLocked(const char *path) {
     Result rc;
 
     usbcartIsEmummc(); /* Card preparation is independent of the boot environment. */
-    if (!isUsbPath(path))            { usbcartSetMessage("Not a USB path");                  return CM_RESULT(CmUsbErr_BadPath); }
+    if (!isUsbPath(path) && !usbcartSdGamesPath(path)) { usbcartSetMessage("Choose a USB image or an image inside sd:/games"); return CM_RESULT(CmUsbErr_BadPath); }
     const bool xci = usbcartHasExtension(path, ".xci") || usbcartHasExtension(path, ".xcz");
     const bool compressed = usbcartHasExtension(path, ".nsz") || usbcartHasExtension(path, ".xcz");
     if (!xci && !usbcartHasExtension(path, ".nsp") && !compressed) {
         usbcartSetMessage("Choose an NSP, NSZ, XCI or XCZ image");
         return CM_RESULT(UsbCartErr_NotNsp);
     }
-    if (!usbcartIsExfatDevice(path))     { usbcartSetMessage("The drive is not exFAT");          return CM_RESULT(UsbCartErr_NotExfat); }
+    if (isUsbPath(path) && !usbcartIsExfatDevice(path)) { usbcartSetMessage("The USB drive is not exFAT"); return CM_RESULT(UsbCartErr_NotExfat); }
 
     usbcartCardDropLocked("Replaced by a new card");
     memset(&g_usbcart_status, 0, sizeof(g_usbcart_status));
 
     rc = usbcartOpenImageLocked(path);
-    if (R_FAILED(rc)) { usbcartSetMessage("Cannot open the game file"); return rc; }
+    if (R_FAILED(rc)) { usbcartSetMessage("Cannot open the image: check that all split parts are present and nonempty"); return rc; }
 
     UsbCartSource src = { .read = usbcartImageRead, .user = NULL, .size = g_image_size };
     UsbCartContainer *container = NULL;
@@ -265,7 +253,7 @@ static Result usbcartInsertLocked(const char *path) {
     g_usbcart_source      = src;
     g_usbcart_layout_size = layout.size;
     g_usbcart_generation++;
-    g_keep_awake = true;               /* no auto-sleep while a card is inserted (like v1) */
+    g_keep_awake = isUsbPath(path);    /* USB loses power in sleep; MicroSD can sleep normally. */
 
     g_usbcart_status.inserted           = 1;
     g_usbcart_status.generation         = g_usbcart_generation;
@@ -408,6 +396,7 @@ static void cmdUsbCartReadCard(const IpcRequest *req, IpcResponse *resp) {
     const size_t size = req->out_buf_sizes[0];
 
     lockState();
+    waitImageIoLocked();
     if (g_usbcart_layout == NULL)              { resp->rc = CM_RESULT(UsbCartErr_NoCard);    mutexUnlock(&g_lock); return; }
     if (in.generation != g_usbcart_generation) { resp->rc = CM_RESULT(UsbCartErr_StaleCard); mutexUnlock(&g_lock); return; }
     if (usbcart_layout_read(g_usbcart_layout, &g_usbcart_source, in.offset, dst, size) != 0) {
@@ -440,7 +429,7 @@ static void usbcartAutoMountThread(void *arg) {
     /* The drive can take a while to show up: poll once a second for up to 10 minutes (like v1). */
     for (int i = 0; i < 600; i++) {
         svcSleepThread(1000000000ULL);
-        if (usbHsFsGetMountedDeviceCount() == 0) continue;
+        if (isUsbPath(path) && usbHsFsGetMountedDeviceCount() == 0) continue;
         struct stat st;
         if (stat(path, &st) != 0) continue;
         lockState();
@@ -467,11 +456,11 @@ static void usbcartStartAutoMount(void) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Sleep: eject the virtual card                                       */
+/* Sleep: eject USB cards; preserve MicroSD cards                       */
 /* ------------------------------------------------------------------ */
-/* The drive loses power in sleep, so the card would be gone on wake anyway: eject it cleanly
- * before the console sleeps (or shuts down), like pulling a cartridge. Our psc module depends on
- * FS and USB, so psc tells us before either of them goes down. */
+/* USB loses power in sleep, so a USB card would be gone on wake anyway: eject it cleanly.
+ * MicroSD cards stay mounted through sleep; all cards are dropped for shutdown.
+ * Our psc module depends on FS and USB, so psc tells us before either goes down. */
 #define USBCART_PSC_MODULE_ID ((PscPmModuleId)0x7C)
 static Thread g_usbcart_sleep_thread;
 
@@ -489,7 +478,8 @@ static void usbcartSleepThread(void *arg) {
         if (R_FAILED(pscPmModuleGetRequest(&module, &state, &flags))) continue;
         if (state == PscPmState_ReadySleep || state == PscPmState_ReadyShutdown) {
             lockState();
-            const bool had = g_usbcart_layout != NULL;
+            const bool had = g_usbcart_layout != NULL &&
+                             (state == PscPmState_ReadyShutdown || isUsbPath(g_image_path));
             if (had) {
                 usbcartCardDropLocked(state == PscPmState_ReadySleep ? "Ejected for sleep" : "Ejected for shutdown");
                 closeImageLocked("console sleeping");

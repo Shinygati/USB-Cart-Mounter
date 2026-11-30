@@ -1,8 +1,8 @@
 # USB Cart Mounter
 
-USB Cart Mounter lets your Switch mount and play backups from an exFAT USB drive
+USB Cart Mounter lets your Switch mount and play backups from an exFAT USB drive or MicroSD card
 as if they were a cartridge, with nothing in the card slot and without modifying
-Atmosphère itself. Put an NSP, XCI, NSZ or XCZ on an exFAT drive, select it in the
+Atmosphère itself. Put an NSP, XCI, NSZ or XCZ on an exFAT USB drive or in `sd:/games`, select it in the
 overlay, and it appears on the HOME menu like a real game card.
 
 It grew out of an earlier project that mounted backups from USB and relied on
@@ -16,7 +16,7 @@ port and release delta.
 ## Requirements
 
 - A Switch on **system firmware 23.5.0 (exFAT)**, running Atmosphère and booted via hekate.
-- A USB drive formatted as exFAT.
+- An exFAT USB drive, or a MicroSD card formatted as FAT32 or exFAT.
 - **Your own original FS dump** matching the supported firmware and exFAT variant (an sd card formatted as fat32 still works).
 - The **USB Cart Mounter FS Patcher** for Windows or Linux to generate your personal `fs.kip`.
 - The console's `prod.keys` (you must dump this file yourself) at `sd:/prod.keys`.
@@ -79,6 +79,17 @@ Keep your dump, keys, generated KIP and personal SD ZIP private.
 
 ## Features
 
+- Select **Game source** in the overlay to switch between **USB hard drive** and
+  **MicroSD (sd:/games)**. The selection is remembered; switching the browser source
+  leaves the currently mounted game inserted.
+- MicroSD scans only `sd:/games` and its subfolders. It supports FAT32 and exFAT;
+  the console still needs the supported exFAT firmware and matching patched FS.
+- Split images are shown as one game and read across part boundaries. Supported
+  names include `Game.xc0`, `Game.xc1`, ...; `Game.ns0`, `Game.ns1`, ...; and
+  `Game.xci.00`, `Game.xci.01`, ... (also `.nsp`, `.nsz` and `.xcz`, with `.0` or
+  `.00` numbering). A folder named `Game.nsp` or `Game.xci` containing `00`, `01`, ...
+  is also supported. Keep all parts together, numbered consecutively from zero.
+  Missing or empty parts are rejected. On FAT32, each part must be below 4 GiB.
 - Supports NSP, XCI, NSZ and XCZ images. NSP and XCI load fastest; NSZ and XCZ are
   decompressed on demand and can be converted to NSP/XCI with USB Cart Mounter
   Manager where performance matters.
@@ -88,8 +99,9 @@ Keep your dump, keys, generated KIP and personal SD ZIP private.
   (A to open, B to go back).
 - One entry per title. When the same game is present in multiple formats, the
   preferred format is shown, in the order XCI, NSP, XCZ, NSZ.
-- Ejects the active image when the console enters sleep, and prevents sleep while an
-  image is mounted (pressing power will still put the console into sleep).
+- Prevents automatic sleep while a USB image is mounted; pressing power still puts
+  the console to sleep and ejects the USB image. MicroSD images allow normal sleep
+  and stay mounted when the console sleeps.
 - Caches the game list between sessions and rescans after a reboot to reduce time
   spent scanning the drive.
 - Optional auto-mount of a chosen image at boot by pressing Y.

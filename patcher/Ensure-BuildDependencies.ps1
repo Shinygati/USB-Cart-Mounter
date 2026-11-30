@@ -10,13 +10,31 @@ $tools = [IO.Path]::GetFullPath($ToolsDirectory)
 function Get-Download([string]$Url, [string]$Destination) {
     New-Item -ItemType Directory -Force ([IO.Path]::GetDirectoryName($Destination)) | Out-Null
     $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    $userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'
     if ($curl) {
-        & $curl.Source -fL --retry 2 --max-time 600 $Url -o $Destination
+        & $curl.Source -fL --retry 2 --max-time 600 -A $userAgent $Url -o $Destination
         if ($LASTEXITCODE -ne 0) { throw "Download failed: $Url" }
     } else {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Destination
+        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Destination -UserAgent $userAgent
     }
+}
+function Get-SevenZipExecutable {
+    foreach ($name in @('7z.exe','7za.exe','7zr.exe')) {
+        $command = Get-Command $name -ErrorAction SilentlyContinue
+        if ($command) { return $command.Source }
+    }
+    foreach ($programRoot in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        if (!$programRoot) { continue }
+        $installed = Join-Path $programRoot '7-Zip\7z.exe'
+        if (Test-Path -LiteralPath $installed) { return $installed }
+    }
+    # Official standalone extractor; no system-wide 7-Zip installation is needed.
+    $standalone = Join-Path $tools 'downloads\7zr.exe'
+    if (!(Test-Path -LiteralPath $standalone)) {
+        Get-Download 'https://www.7-zip.org/a/7zr.exe' $standalone
+    }
+    return $standalone
 }
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (!(Test-Path -LiteralPath $compiler)) {
@@ -49,9 +67,8 @@ if ($needsMsys -and !(Test-Path -LiteralPath $bash)) {
         $archive = Join-Path $tools ('downloads\' + $baseArchive)
         Get-Download ('https://downloads.devkitpro.org/' + $baseArchive) $archive
         New-Item -ItemType Directory -Force $portable | Out-Null
-        $windowsTar = Join-Path $env:WINDIR 'System32\tar.exe'
-        if (!(Test-Path -LiteralPath $windowsTar)) { throw 'Windows tar.exe is required to unpack the devkitPro base archive (Windows 10/11).' }
-        & $windowsTar -xf $archive -C $portable
+        $sevenZipExe = Get-SevenZipExecutable
+        & $sevenZipExe x -y "-o$portable" $archive
         if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $bash)) { throw 'devkitPro base archive extraction failed.' }
         $fstab = Join-Path $portable 'msys2\etc\fstab'
         $profiles = [IO.Path]::GetDirectoryName($env:USERPROFILE).Replace('\','/')
