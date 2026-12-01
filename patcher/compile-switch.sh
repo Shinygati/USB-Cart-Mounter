@@ -16,6 +16,7 @@ case "$PWD" in
 esac
 printf 'Building Switch components in: %s\n' "$PWD"
 bash sysmodule/build_sysmodule.sh
+bash bootloader/build_hekate.sh
 bash overlay/build_overlay.sh
 make -C manager -f Makefile.nro clean
 make -C manager -f Makefile.nro

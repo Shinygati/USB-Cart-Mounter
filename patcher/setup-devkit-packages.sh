@@ -3,7 +3,7 @@ set -euo pipefail
 mode="${1:---install}"
 packages=(make git curl tar zstd xz liblz4 gcc-libs)
 if [ "${2:-}" != '--package-only' ]; then
-    packages+=(devkitA64 libnx switch-tools general-tools switch-libzstd switch-curl switch-zlib switch-mbedtls switch-freetype switch-harfbuzz switch-libpng switch-bzip2)
+    packages+=(devkitA64 devkitARM gcc libnx switch-tools general-tools switch-libzstd switch-curl switch-zlib switch-mbedtls switch-freetype switch-harfbuzz switch-libpng switch-bzip2)
 fi
 missing=()
 for package in "${packages[@]}"; do

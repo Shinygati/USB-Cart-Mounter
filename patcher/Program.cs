@@ -40,7 +40,7 @@ public sealed class PatcherForm : Form {
             "<console-id> is your backup folder's ID; SD: means your SD card's drive letter.\r\n" +
             "Use the main dump. Newer hekate names the exFAT FS file FS_exfat.kip1.\r\n" +
             "This tool dumps system eMMC; its firmware must match the FS supported above.\r\n" +
-            "You only need one matching file. The patcher checks it before generating anything." };
+            "You only need one matching file. The patcher checks it before generating anything.\r\n\r\nBoot using the included USB Cart Mounter hekate 6.5.5 compatibility payload. Keep the official emuMMC module." };
         help.Controls.Add(instructions); layout.Controls.Add(help, 0, 2); layout.SetColumnSpan(help, 2);
         var label = new Label { Text = "Your original FS dump (.kip, .kip1 or ini1.bin)", Dock = DockStyle.Fill };
         layout.Controls.Add(label, 0, 3);

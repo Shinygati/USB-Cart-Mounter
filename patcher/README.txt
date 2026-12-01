@@ -1,5 +1,10 @@
 USB Cart Mounter - FS Patcher
 
+Compatibility build: regenerate your FS KIP with this patcher. For emuMMC and firmware
+fallback, launch the included USBCartMounter-hekate-6.5.5.bin from hekate Payloads.
+Keep the official hekate 6.5.5 support files and unchanged emummc.kipm installed.
+The new startup layout still needs validation on a real Switch.
+
 Windows 10/11 (.NET Framework 4.5 or newer). No Python or devkitPro needed by users.
 Linux x86_64: use USBCartMounter-Patcher-x86_64.AppImage. It bundles .NET.
 Requires a desktop with glibc 2.28+, X11/XWayland and standard GUI libraries.

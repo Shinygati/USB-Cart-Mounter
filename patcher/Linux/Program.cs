@@ -51,7 +51,7 @@ sealed class PatcherWindow : Window {
             "SD:/backup/<console-id>/pkg/main/pkg2/ini/FS_exfat.kip1\nSD:/backup/<console-id>/pkg/main/pkg2/ini1.bin\n" +
             "Older hekate: SD:/backup/<console-id>/pkg2/ini1.bin\n\n" +
             "<console-id> is your backup ID folder; SD: means the mounted SD card. Use the main dump.\n" +
-            "The tool dumps system eMMC; its firmware must match the supported FS above." });
+            "The tool dumps system eMMC; its firmware must match the supported FS above.\n\nBoot using the included USB Cart Mounter hekate 6.5.5 compatibility payload. Keep the official emuMMC module." });
         body.Children.Add(new TextBlock { Text = "Your original FS dump (.kip, .kip1, .kips or ini1.bin)" });
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8 };
         row.Children.Add(input); Grid.SetColumn(browse, 1); row.Children.Add(browse); Grid.SetColumn(scan, 2); row.Children.Add(scan);

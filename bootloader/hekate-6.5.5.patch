@@ -1,0 +1,254 @@
+--- a/bootloader/hos/hos.c
++++ b/bootloader/hos/hos.c
+@@ -989,9 +989,19 @@
+ 		}
+ 	}
+ 
+-	// Merge extra KIP1s into loaded ones.
++	// USB Cart Mounter is opt-in. Check NAND FS before replacing it.
++	pkg2_usbcart_begin(ctxt.usbcart);
+ 	LIST_FOREACH_ENTRY(merge_kip_t, mki, &ctxt.kip1_list, link)
+-		pkg2_merge_kip(&kip1_info, (pkg2_kip1_t *)mki->kip1);
++	{
++		pkg2_kip1_t *replacement = (pkg2_kip1_t *)mki->kip1;
++		if (ctxt.usbcart && replacement->tid == 0x0100000000000000ULL)
++		{
++			int use = pkg2_usbcart_prepare(&kip1_info, replacement);
++			if (use < 0) { _hos_crit_error("USB Cart Mounter FS verification failed! Regenerate fs.kip."); goto error; }
++			if (!use) continue; // Keep original FS and the selected NAND.
++		}
++		pkg2_merge_kip(&kip1_info, replacement);
++	}
+ 
+ 	// Check if FS is compatible with exFAT and if 5.1.0 or 10.2.0.
+ 	if (!ctxt.stock && (sd_fs.fs_type == FS_EXFAT || mkey == HOS_MKEY_VER_500 || ctxt.pkg1_id->fuses == 13))
+@@ -1012,7 +1022,7 @@
+ 	{
+ 		EHPRINTFARGS("Failed to apply '%s'!", failed_patch);
+ 
+-		bool emu_patch_failed = !strcmp(failed_patch, "emummc");
++		bool emu_patch_failed = !strcmp(failed_patch, "emummc") || !strcmp(failed_patch, "usbcart");
+ 		if (!emu_patch_failed)
+ 		{
+ 			gfx_puts("\nPress POWER to continue.\nPress VOL to go to the menu.\n");
+--- a/bootloader/hos/hos.h
++++ b/bootloader/hos/hos.h
+@@ -115,6 +115,7 @@
+ 	bool debugmode;
+ 	bool stock;
+ 	bool emummc_forced;
++	bool usbcart;
+ 
+ 	void *pkg3;
+ 	u32   pkg3_hosver;
+--- a/bootloader/hos/hos_config.c
++++ b/bootloader/hos/hos_config.c
+@@ -307,7 +307,14 @@
+ 	int (*handler)(launch_ctxt_t *ctxt, const char *value);
+ } cfg_handler_t;
+ 
++static int _config_usbcart(launch_ctxt_t *ctxt, const char *value)
++{
++	ctxt->usbcart = atoi(value) == 1;
++	return 0;
++}
++
+ static const cfg_handler_t _config_handlers[] = {
++	{ "usbcart", _config_usbcart },
+ 	{ "stock",            _config_stock },
+ 	{ "warmboot",         _config_warmboot },
+ 	{ "secmon",           _config_secmon },
+--- a/bootloader/hos/pkg2.c
++++ b/bootloader/hos/pkg2.c
+@@ -430,6 +430,8 @@
+ 	return 0;
+ }
+ 
++#include "usbcart_compat.inl"
++
+ const char *pkg2_patch_kips(link_t *info, char *patch_names)
+ {
+ 	bool emummc_patch_selected = false;
+@@ -511,6 +513,7 @@
+ 		kip_hash[0] = 0;
+ 
+ 		bool emummc_patch_apply = emummc_patch_selected && !strcmp((char *)ki->kip1->name, "FS");
++		bool usbcart_fs = usbcart_active && ki->kip1->tid == 0x0100000000000000ULL;
+ 
+ 		// Check all SHA256 ID sets. (IDs are grouped per KIP. IDs are still unique.)
+ 		for (u32 kip_id_idx = 0; kip_id_idx < _kip_id_sets_cnt; kip_id_idx++)
+@@ -542,8 +545,15 @@
+ 
+ 			// Check if current KIP not hashed and hash it.
+ 			if (kip_hash[0] == 0)
++			{
+ 				if (se_sha_hash_256_oneshot(kip_hash, ki->kip1, ki->size))
+ 					memset(kip_hash, 0, sizeof(kip_hash));
++				if (usbcart_fs)
++				{
++					if (memcmp(kip_hash, usbcart_kip_hash, 32)) return "usbcart";
++					memcpy(kip_hash, usbcart_stock_fs_id, 8);
++				}
++			}
+ 
+ 			// Check if kip is the expected version.
+ 			if (memcmp(kip_hash, _kip_id_sets[kip_id_idx].hash, sizeof(_kip_id_sets[0].hash)) != 0)
+@@ -620,6 +630,7 @@
+ 
+ 								// If source does not match and is not already patched, throw an error.
+ 								u32 patch_offset = GET_KIP_PATCH_OFFSET(patch->offset);
++								if (usbcart_fs && section_idx == KIP_TEXT) patch_offset += USBCART_FS_BASE;
+ 								if (patch->src_data != KIP1_PATCH_SRC_NO_CHECK                                  &&
+ 									(memcmp(&kip_sect_data[patch_offset], patch->src_data, patch->length) != 0) &&
+ 									(memcmp(&kip_sect_data[patch_offset], patch->dst_data, patch->length) != 0))
+@@ -656,7 +667,7 @@
+ 
+ 				// Inject emuMMC code.
+ 				gfx_printf("Injecting emuMMC. FS ID: %d\n", emu_cfg.fs_ver);
+-				if (_kipm_inject("bootloader/sys/emummc.kipm", "FS", ki))
++				if (usbcart_fs ? usbcart_inject_official_emummc(ki) : _kipm_inject("bootloader/sys/emummc.kipm", "FS", ki))
+ 					return "emummc";
+ 
+ 				// Skip checking again.
+--- a/bootloader/hos/pkg2.h
++++ b/bootloader/hos/pkg2.h
+@@ -214,6 +214,8 @@
+ void pkg2_add_kip(link_t *info, pkg2_kip1_t *kip1);
+ void pkg2_merge_kip(link_t *info, pkg2_kip1_t *kip1);
+ void pkg2_get_ids(kip1_id_t **ids, u32 *entries);
++void pkg2_usbcart_begin(bool enabled);
++int pkg2_usbcart_prepare(link_t *info, pkg2_kip1_t *replacement);
+ const char *pkg2_patch_kips(link_t *info, char *patch_names);
+ 
+ const pkg2_kernel_id_t *pkg2_identify(const u8 *hash);
+--- a/bootloader/hos/pkg3.c
++++ b/bootloader/hos/pkg3.c
+@@ -86,8 +86,14 @@
+ {
+ 	u32 size = 0;
+ 	u8 *r2p_payload = sd_file_read("atmosphere/reboot_payload.bin", &size);
+-
+-	is_ipl_updated(r2p_payload, size, "atmosphere/reboot_payload.bin", h_cfg.updater2p ? true : false);
++    if (!r2p_payload || size < 0x124)
++    {
++        free(r2p_payload);
++        r2p_payload = zalloc(0x200);
++        size = 0;
++    }
++
++	is_ipl_updated(r2p_payload, size, "atmosphere/reboot_payload.bin", true);
+ 
+ 	free(r2p_payload);
+ }
+--- a/bootloader/main.c
++++ b/bootloader/main.c
+@@ -115,7 +115,8 @@
+ 	ipl_ver_meta_t *update_ft = (ipl_ver_meta_t *)(buf + PATCHED_RELOC_SZ + sizeof(boot_cfg_t));
+ 
+ 	bool magic_valid  = update_ft->magic == ipl_ver.magic;
+-	bool force_update = force && !magic_valid;
++	// Forced writes retain this custom loader, including over newer stock payloads.
++	bool force_update = force && (!magic_valid || update_ft->version != ipl_ver.version);
+ 	bool is_valid_old = magic_valid && (byte_swap_32(update_ft->version) < byte_swap_32(ipl_ver.version));
+ 
+ 	// Check if newer version.
+@@ -702,21 +703,18 @@
+ 
+ static void _check_for_updated_bootloader()
+ {
+-	// Check if already chainloaded update and clear flag. Otherwise check for updates.
+-	if (EMC(EMC_SCRATCH0) & EMC_HEKA_UPD)
+-		EMC(EMC_SCRATCH0) &= ~EMC_HEKA_UPD;
+-	else
+-	{
+-		// Check if update.bin exists and is newer and launch it. Otherwise create it.
+-		if (!f_stat("bootloader/update.bin", NULL))
+-			_launch_payload("bootloader/update.bin", true, false);
+-		else
+-		{
+-			u8 *buf = zalloc(0x200);
+-			is_ipl_updated(buf, 0, "bootloader/update.bin", true);
+-			free(buf);
+-		}
+-	}
++    // Keep the explicitly launched USB Cart Mounter loader on restart. Stock
++    // Hekate remains available through a separate manually selected payload.
++    EMC(EMC_SCRATCH0) &= ~EMC_HEKA_UPD;
++    u32 size = 0;
++    u8 *buf = sd_file_read("bootloader/update.bin", &size);
++    if (!buf || size < 0x124)
++    {
++        free(buf);
++        buf = zalloc(0x200);
++    }
++    is_ipl_updated(buf, 0, "bootloader/update.bin", true);
++    free(buf);
+ }
+ 
+ static void _auto_launch()
+@@ -1426,7 +1424,7 @@
+ 	MDEF_END()
+ };
+ 
+-menu_t menu_top = { ment_top, "hekate v6.5.5", 0, 0 };
++menu_t menu_top = { ment_top, "USB Cart Mounter", 0, 0 };
+ 
+ extern void pivot_stack(u32 stack_top);
+ 
+--- a/loader/link.ld
++++ b/loader/link.ld
+@@ -13,8 +13,11 @@
+ 	.data : {
+ 		*(.data*);
+ 		*(.rodata*);
++		__ucart_payload_00_begin = .;
+ 		*(._payload_00);
++		__ucart_payload_00_end = .;
+ 		*(._payload_01);
++		__ucart_payload_01_end = .;
+ 
+ 		/*
+ 		 * To mitigate bad injectors/chainloaders,
+@@ -28,3 +31,5 @@
+ 	. = ALIGN(0x10);
+ 	__ipl_end = .;
+ }
++		ASSERT(__ucart_payload_00_end > __ucart_payload_00_begin, "Missing payload_00 section: use upstream bin2c attributes")
++		ASSERT(__ucart_payload_01_end > __ucart_payload_00_end, "Missing payload_01 section: use upstream bin2c attributes")
+--- a/nyx/nyx_gui/frontend/gui.c
++++ b/nyx/nyx_gui/frontend/gui.c
+@@ -2427,6 +2427,23 @@
+ 
+ 	lv_obj_t *tab_options = lv_tabview_add_tab(tv, SYMBOL_SETTINGS" Options");
+ 
++    if (nyx_str->version == 0x34050506) // Matching USB Cart Mounter loader.
++    {
++        // Keep the normal version label; use the existing space beneath it.
++        // A non-clickable child leaves the first tab's touch target unchanged.
++        lv_tabview_ext_t *tabs = lv_obj_get_ext_attr(tv);
++        lv_btnm_ext_t *buttons = lv_obj_get_ext_attr(tabs->btns);
++        lv_obj_t *subtitle = lv_label_create(tabs->btns, NULL);
++        lv_label_set_style(subtitle, &hint_small_style_white);
++        lv_label_set_static_text(subtitle, "USB Cart Mounter");
++        lv_obj_set_click(subtitle, false);
++        const lv_area_t *first = &buttons->button_areas[0];
++        lv_obj_set_pos(subtitle,
++            first->x1 + (lv_area_get_width(first) - lv_obj_get_width(subtitle)) / 2,
++            first->y2 - lv_obj_get_height(subtitle) - 3);
++    }
++
++
+ 	_create_tab_about(th, tab_about);
+ 	_create_tab_home(th, tab_home);
+ 	create_tab_tools(th, tab_tools);
+--- a/Versions.inc
++++ b/Versions.inc
+@@ -2,7 +2,7 @@
+ BLVERSION_MAJOR := 6
+ BLVERSION_MINOR := 5
+ BLVERSION_HOTFX := 5
+-BLVERSION_REL   := 0
++BLVERSION_REL   := 52 # ASCII 4; official 6.5.5 release uses ASCII 1.
+ 
+ # Nyx Version.
+ NYXVERSION_MAJOR := 1

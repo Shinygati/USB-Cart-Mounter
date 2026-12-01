@@ -42,6 +42,7 @@ void usbHsFsCartMountGetLinkInfo(u16 *max_packet, u16 *max_burst);
 #include "usbcart_container.h"
 #include "usbcart_ncakey.h"
 #include "image_storage.h"
+#include "usbcart_boot_status.h"
 
 /* Room for bounded Zstandard windows and NCZ block caches. */
 #define INNER_HEAP_SIZE  0x2000000
@@ -69,6 +70,8 @@ enum {
     UsbCartErr_PhysicalCard   = 27,
     UsbCartErr_NoKeys         = 28,   /* no prod.keys on the SD card            */
     UsbCartErr_BadKeys        = 29,   /* prod.keys found but incomplete / corrupt */
+    UsbCartErr_Firmware       = 30,
+    UsbCartErr_BootDisabled   = 31,
 };
 
 /* ------------------------------------------------------------------ */
@@ -118,6 +121,8 @@ static char  g_image_path[CM_PATH_MAX];
 static char  g_image_device[32];
 static UsbCartImageFile g_image_file = { .first_fd = -1, .active_fd = -1 };
 static bool g_sd_io_active;
+static bool g_firmware_unsupported;
+static bool g_boot_disabled;
 static int   g_aux_fd = -1;
 static char  g_aux_path[CM_PATH_MAX];
 static bool  g_keep_awake = false;
@@ -738,6 +743,15 @@ int main(int argc, char **argv) {
     (void)argc; (void)argv;
     mutexInit(&g_lock);
     mutexInit(&g_log_lock);
+    /* hekate records an unsupported-FS fallback before launching the selected NAND. */
+    FILE *boot_status = fopen(USBCART_BOOT_STATUS_PATH, "rb");
+    if (boot_status) {
+        char prefix[13] = {0};
+        fread(prefix, 1, 12, boot_status);
+        fclose(boot_status);
+        g_firmware_unsupported = !strncmp(prefix, "UNSUPPORTED:", 12);
+        g_boot_disabled = !strncmp(prefix, "DISABLED:", 9);
+    }
     mkdir("sdmc:/atmosphere/logs", 0777);
     Result log_rc = threadCreate(&g_log_thread, logThreadFunc, NULL, NULL, 0x4000, 0x3B, -2);
     if (R_SUCCEEDED(log_rc)) threadStart(&g_log_thread);
@@ -760,7 +774,9 @@ int main(int argc, char **argv) {
     threadStart(&g_awake_thread);
 
     usbcartIsEmummc();
-    usbcartLoadKeys();   /* before any card can be inserted (again on each insert until found); never under g_lock */
+    if (g_firmware_unsupported) usbcartSetMessage(USBCART_UNSUPPORTED_FS_MESSAGE);
+    else if (g_boot_disabled) usbcartSetMessage(USBCART_BOOT_DISABLED_MESSAGE);
+    if (!g_firmware_unsupported && !g_boot_disabled) usbcartLoadKeys(); /* SD reads stay outside g_lock. */
     Result read_rc = threadCreate(&g_usbcart_read_thread, usbcartReadThreadFunc, NULL, NULL, 0x8000, 0x2c, -2);
     if (R_SUCCEEDED(read_rc)) threadStart(&g_usbcart_read_thread);
     usbcartStartAutoMount();

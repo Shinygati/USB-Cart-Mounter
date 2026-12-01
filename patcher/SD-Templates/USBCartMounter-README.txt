@@ -1,8 +1,21 @@
 USB Cart Mounter - play NSP/NSZ/XCI/XCZ from USB or MicroSD as a game card (firmware 23.5.0 exFAT)
 
-Boot:      hekate -> "USB Cart Mounter - SYS" for sysNAND, or "USB Cart Mounter - EMU" for emuMMC
-           (bootloader/ini/usbcart.ini). The EMU entry is provided but untested:
-           confirm a game mounts and launches before relying on it.
+Boot:      Keep official hekate 6.5.5 support files, including the unchanged
+           bootloader/sys/emummc.kipm. Copy the bundled SD-Files contents to the SD root,
+           including bootloader/sys/nyx.bin, bootloader/update.bin and atmosphere/reboot_payload.bin.
+           Launch bootloader/payloads/USBCartMounter-hekate-6.5.5.bin from hekate's Payloads menu.
+           The top-left tab keeps hekate v6.5.5, with USB Cart Mounter underneath for this loader.
+           Open More configs -> USB Cart Mounter - SYS or EMU.
+           Normal sysNAND/emuMMC entries retain their normal loading path; auto-mount is off.
+           Revision 4 retains the custom update/reboot payloads over stock Hekate versions.
+           KIPs from compatibility releases r2-r4 remain compatible; older KIPs need regenerating.
+Loading:   The overlay reuses its cached game list. A simple USB drive loading notification
+           appears only when detection/scanning is needed. Press B to cancel waiting for a drive.
+Fallback:  If the selected NAND's FS is not 23.5.0 exFAT, skip USB Cart Mounter and boot that
+           same NAND normally (when supported by hekate). The overlay displays an unsupported-FS
+           warning and disables mounting. Status: sd:/config/usbcart/boot_status.txt.
+Testing:   This compatibility build passed compile/emulator checks; real Switch booting and
+           sleep/wake still need validation. Atmosphere and the official emuMMC are unchanged.
 Mount:     Ultrahand -> USB Cart Mounter -> Game source -> USB hard drive or MicroSD.
            USB drives must be exFAT. MicroSD can be FAT32 or exFAT; place games inside
            sd:/games (subfolders supported). Only this folder is scanned on MicroSD.

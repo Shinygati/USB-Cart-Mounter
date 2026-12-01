@@ -12,7 +12,7 @@ New-Item -ItemType Directory -Force $buildRoot | Out-Null
 Write-Host "Preparing Switch build workspace: $buildRoot"
 # Copy only component sources/dependencies. Never copy FS dumps, payloads, or release archives.
 # A real copy is intentional: Make resolves links back to the path containing spaces.
-foreach ($name in @('common','source','sysmodule','overlay','manager')) {
+foreach ($name in @('common','source','sysmodule','overlay','manager','bootloader')) {
     $source = Join-Path $root $name
     $destination = Join-Path $buildRoot $name
     # Exclude the Manager binary by name: '*.nro' would also exclude Makefile.nro.
@@ -20,7 +20,7 @@ foreach ($name in @('common','source','sysmodule','overlay','manager')) {
     $copyExit = $LASTEXITCODE
     if ($copyExit -ge 8) { $copyLog | Out-Host; throw "Could not copy the $name component into the build workspace (robocopy exit $copyExit)." }
 }
-foreach ($required in @('sysmodule\Makefile.sysmodule','sysmodule\build_sysmodule.sh','overlay\Makefile.overlay','overlay\build_overlay.sh','manager\Makefile.nro')) {
+foreach ($required in @('sysmodule\Makefile.sysmodule','sysmodule\build_sysmodule.sh','overlay\Makefile.overlay','overlay\build_overlay.sh','manager\Makefile.nro','bootloader\build_hekate.sh','bootloader\hekate-6.5.5.patch')) {
     if (!(Test-Path -LiteralPath (Join-Path $buildRoot $required) -PathType Leaf)) { throw "Required build input was not staged: $required" }
 }
 Write-Output $buildRoot

@@ -40,4 +40,6 @@ _start:
     ldp x2, x3, [sp, #0x10]
     ldp x0, x1, [sp, #0x00]
     add sp, sp, #0x110
+.global usbcart_native_entry_branch
+usbcart_native_entry_branch:
     b __original_text

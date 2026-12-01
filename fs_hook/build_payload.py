@@ -310,10 +310,11 @@ def toolchain(kind, devkitpro, libnx_include):
                                                   "-Wl,-Bsymbolic", "-T", str(script), *objects, "-lgcc", "-o", str(elf)]}
 
 
-def build(fs_path, output, devkitpro, mode, kind="devkitpro", libnx_include=None, profile_path=None):
+def build(fs_path, output, devkitpro, mode, kind="devkitpro", libnx_include=None, profile_path=None,
+          source_bytes=None, write_kip=True):
     fs_path, output, devkitpro = fs_path.resolve(), output.resolve(), devkitpro.resolve()
     tools = toolchain(kind, devkitpro, Path(libnx_include) if libnx_include else devkitpro / "libnx/include")
-    kip = Kip(fs_path.read_bytes())
+    kip = Kip(source_bytes if source_bytes is not None else fs_path.read_bytes())
     profile = Profile.load(profile_path) if profile_path else find_profile(kip)
     check_source(kip, profile)
     manifest = profile.data
@@ -394,7 +395,8 @@ SECTIONS {{
     state.write_bytes(bytes(state_size))
     result, patches, core_patches = assemble_kip(kip, code.read_bytes(), state.read_bytes(), symbols, hooked, wide, mode == "virtual", profile)
     destination = output / ("fs-usbcart-" + mode + ".kip")
-    destination.write_bytes(result)
+    if write_kip:
+        destination.write_bytes(result)
     report = {"mode": mode, "virtual_mount": mode == "virtual", "hardware_tested": False,
               "firmware": manifest["firmware"], "source_text_sha256": digest(kip.data[0]),
               "output_sha256": digest(result), "prefix_size": PREFIX_SIZE,
@@ -403,12 +405,15 @@ SECTIONS {{
               "core_patches": core_patches, "build_revision": BUILD_REVISION,
               "worker_enabled": mode != "entry",
               "profile": profile.path.name if profile.path else None,
-              "ported_from": manifest.get("ported_from")}
+              "ported_from": manifest.get("ported_from"),
+              "native_entry_branch": symbols.get("usbcart_native_entry_branch")}
     (output / "build-report.json").write_text(json.dumps(report, indent=2) + "\n")
     what = ("reads come from cm:ucart while a USB Cart Mounter card is inserted" if mode == "virtual"
             else "native reads pass through; no virtual mounting")
-    print(f"Built {destination}\nMode: {mode}; {what}; not hardware tested.")
-    return destination
+    if write_kip:
+        print(f"Built {destination}\nMode: {mode}; {what}; not hardware tested.")
+        return destination
+    return result, report
 
 
 def main():

@@ -21,6 +21,7 @@
 
 #include "usbcart_ipc.h"
 #include "usbcart_image_path.h"
+#include "usbcart_boot_status.h"
 
 namespace {
 
@@ -590,6 +591,16 @@ namespace {
         return reached.empty() ? first : first + " - " + reached;
     }
 
+    bool BootStatusStartsWith(const char *value) {
+        FILE *f = fopen(USBCART_BOOT_STATUS_PATH, "rb");
+        if (!f) return false;
+        char prefix[13] = {};
+        fread(prefix, 1, 12, f); fclose(f);
+        return !strncmp(prefix, value, strlen(value));
+    }
+    bool UnsupportedFsFirmware() { return BootStatusStartsWith("UNSUPPORTED:"); }
+    bool BootDisabled() { return BootStatusStartsWith("DISABLED:"); }
+
     class InfoGui : public tsl::Gui {
         enum Row { R_Status, R_Message, R_Game, R_File, R_TitleId, R_Image, R_Contents, R_Error, R_Hook, R_Auto, R_Count };
         DetailItem *m_rows[R_Count] = {};
@@ -619,7 +630,8 @@ namespace {
             } else {
                 v[R_Error] = "None";
             }
-            v[R_Hook] = ReadFsStatus();
+            v[R_Hook] = UnsupportedFsFirmware() ? USBCART_UNSUPPORTED_FS_MESSAGE :
+                        BootDisabled() ? USBCART_BOOT_DISABLED_MESSAGE : ReadFsStatus();
             const std::string automount = ReadAutoMount();
             v[R_Auto] = automount.empty() ? std::string("Off") : automount;
             for (int i = 0; i < R_Count; i++) m_rows[i]->setText(v[i]);
@@ -651,6 +663,20 @@ namespace {
         }
     };
 
+    bool g_loading_notice = false;
+    void ShowLoadingNotice() {
+        if (g_loading_notice) return;
+        g_loading_notice = true;
+        if (tsl::notification)
+            tsl::notification->showNow(g_sd_source ? "MicroSD games loading..." : "USB drive loading...",
+                24, "USB Cart Mounter", 0, false, "usbcart-loading");
+    }
+    void HideLoadingNotice() {
+        if (g_loading_notice && tsl::notification && tsl::notification->hasActiveFile("usbcart-loading"))
+            tsl::notification->dismissFront();
+        g_loading_notice = false;
+    }
+
     class MainGui : public tsl::Gui {
         private:
             tsl::elm::ListItem *m_status = nullptr;
@@ -661,6 +687,8 @@ namespace {
             std::string m_auto_path;
             u64 m_last_refresh = 0;
             bool m_rebuild_pending = false;   /* rescan + rebuild next frame (never inside a listener) */
+            bool m_scan_pending = false;
+            u64 m_notice_start = 0, m_last_probe = 0;
             bool m_force_scan = false;        /* "Rescan USB drives": ignore the cache */
             u64 m_start_wait = 0;             /* non-zero while waiting for cm_usb after "On" */
 
@@ -677,6 +705,14 @@ namespace {
                 auto *list  = new tsl::elm::List();
 
                 list->addItem(new tsl::elm::CategoryHeader("Virtual game card"));
+                if (UnsupportedFsFirmware()) {
+                    auto *warning = new GameListItem("Unsupported FS firmware / variant", "Requires 23.5.0 exFAT - mounting disabled");
+                    warning->setClickListener([](u64 keys) {
+                        if (keys & HidNpadButton_A) { tsl::changeTo<InfoGui>(); return true; }
+                        return false;
+                    });
+                    list->addItem(warning);
+                }
                 m_status  = new tsl::elm::ListItem("Status", "...");
                 m_image   = new GameListItem("No virtual game card inserted", "Game");
                 m_message = new GameListItem("No messages", "Info  -  A: full details");
@@ -729,7 +765,8 @@ namespace {
                 });
                 list->addItem(source);
 
-                if (!g_scanned) ScanGames();
+                if (!g_scanned && running && LoadGamesCache()) g_scanned = true;
+                m_scan_pending = !g_scanned && running;
 
                 m_auto_path = ReadAutoMount();
 
@@ -750,6 +787,8 @@ namespace {
 
                 if (!running) {
                     list->addItem(new tsl::elm::ListItem("Storage service is off"));
+                } else if (m_scan_pending) {
+                    list->addItem(new tsl::elm::ListItem(g_sd_source ? "MicroSD games loading..." : "USB drive loading..."));
                 } else if (g_sd_source && !g_sd_available) {
                     list->addItem(new tsl::elm::ListItem("Cannot read sd:/games - create the games folder"));
                 } else if (!g_sd_source && !g_has_exfat && g_has_other_fs) {
@@ -858,7 +897,8 @@ namespace {
             void Refresh() {
                 UsbCartCardStatus st{};
                 const bool ok = R_SUCCEEDED(UsbCartGetStatus(&st));
-                m_status->setValue(StatusLine(ok, st));
+                m_status->setValue(UnsupportedFsFirmware() ? "Unsupported FS - mounting disabled" :
+                                  BootDisabled() ? "Not enabled for this boot" : StatusLine(ok, st));
                 const bool show = ok && st.inserted;
                 m_image->setName(show ? DisplayName(BaseName(st.path).c_str()) : std::string("No virtual game card inserted"));
                 m_image->setValue(show ? "Game  -  " + ImageType(st.path) + "  " + FormatSize(st.image_size) : std::string("Game"));
@@ -870,6 +910,16 @@ namespace {
             bool handleInput(u64 keysDown, u64 keysHeld, const HidTouchState &touchPos,
                              HidAnalogStickState leftJoyStick, HidAnalogStickState rightJoyStick) override {
                 (void)keysHeld; (void)touchPos; (void)leftJoyStick; (void)rightJoyStick;
+                if (m_scan_pending || m_start_wait != 0) {
+                    if (keysDown & HidNpadButton_B) {
+                        m_scan_pending = false; m_start_wait = 0;
+                        g_scanned = true;
+                        HideLoadingNotice();
+                        g_message = "Loading cancelled. Select Rescan to try again.";
+                        m_rebuild_pending = true;
+                    }
+                    return true;
+                }
                 if ((keysDown & HidNpadButton_B) && !g_folder.empty()) {
                     const std::string s = g_folder.substr(0, g_folder.size() - 1);
                     const size_t slash = s.rfind('/');
@@ -882,24 +932,40 @@ namespace {
             }
 
             void update() override {
+                const u64 now = armTicksToNs(armGetSystemTick());
                 if (m_rebuild_pending) {
                     m_rebuild_pending = false;
-                    if (!g_scanned) ScanGames(m_force_scan);
-                    m_force_scan = false;
-                    tsl::swapTo<MainGui>();
-                    return;
+                    if (!g_scanned && !m_force_scan && LoadGamesCache()) g_scanned = true;
+                    if (g_scanned) { tsl::swapTo<MainGui>(); return; }
+                    m_scan_pending = true;
                 }
                 if (m_start_wait != 0) {
-                    /* Wait for cm_usb and give the drive ~2.5 s to mount, without blocking the UI (max 10 s). */
-                    const u64 waited = armTicksToNs(armGetSystemTick()) - m_start_wait;
+                    ShowLoadingNotice();
+                    const u64 waited = now - m_start_wait;
                     if ((UsbRunning() && waited > 2500000000ull) || waited > 10000000000ull) {
                         m_start_wait = 0;
                         g_scanned = false;
-                        m_rebuild_pending = true;
-                        return;
+                        m_scan_pending = true;
+                        m_force_scan = true;
                     }
                 }
-                const u64 now = armTicksToNs(armGetSystemTick());
+                if (m_scan_pending) {
+                    ShowLoadingNotice();
+                    if (!m_notice_start) { m_notice_start = now; return; }
+                    // Render the message before using the original, main-thread scan.
+                    if (now - m_notice_start < 150000000ull) return;
+                    if (!g_sd_source) {
+                        if (now - m_last_probe < 250000000ull) return;
+                        m_last_probe = now;
+                        std::vector<CmUsbDevice> devices;
+                        if (R_FAILED(UsbListDevices(devices)) || devices.empty()) return;
+                    }
+                    ScanGames(m_force_scan);
+                    m_scan_pending = false;
+                    HideLoadingNotice();
+                    tsl::swapTo<MainGui>();
+                    return;
+                }
                 if (now - m_last_refresh > 1000000000ull) {
                     m_last_refresh = now;
                     this->Refresh();
@@ -910,7 +976,7 @@ namespace {
     class UsbCartOverlay : public tsl::Overlay {
         public:
             void initServices() override {}
-            void exitServices() override {}
+            void exitServices() override { HideLoadingNotice(); }
             void onShow() override {}
             void onHide() override {}
 

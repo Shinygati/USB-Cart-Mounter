@@ -185,6 +185,10 @@ static int usbcartTicketResume(void *user) {
 static Result usbcartInsertLocked(const char *path) {
     char err[200] = {0};
     Result rc;
+    if (g_firmware_unsupported) {
+        usbcartSetMessage(USBCART_UNSUPPORTED_FS_MESSAGE);
+        return CM_RESULT(UsbCartErr_Firmware);
+    }
 
     usbcartIsEmummc(); /* Card preparation is independent of the boot environment. */
     if (!isUsbPath(path) && !usbcartSdGamesPath(path)) { usbcartSetMessage("Choose a USB image or an image inside sd:/games"); return CM_RESULT(CmUsbErr_BadPath); }
@@ -320,6 +324,16 @@ static bool usbcartPhysicalCardInserted(void) {
  * polls cm:ucart twice a second), never compete with a real cartridge, then insert. Returns
  * with g_lock held. */
 static Result usbcartInsertLockedChecked(const char *path) {
+    if (g_boot_disabled) {
+        lockState();
+        usbcartSetMessage(USBCART_BOOT_DISABLED_MESSAGE);
+        return CM_RESULT(UsbCartErr_BootDisabled);
+    }
+    if (g_firmware_unsupported) {
+        lockState();
+        usbcartSetMessage(USBCART_UNSUPPORTED_FS_MESSAGE);
+        return CM_RESULT(UsbCartErr_Firmware);
+    }
     /* No valid prod.keys, no card: look for it again on every attempt (SD reads, unlocked). */
     const bool keys = usbcartLoadKeys();
     if (!keys) {
@@ -414,6 +428,7 @@ static Thread g_usbcart_auto_thread;
 
 static void usbcartAutoMountThread(void *arg) {
     (void)arg;
+    if (g_firmware_unsupported || g_boot_disabled) return;
     char path[CM_PATH_MAX] = {0};
     FILE *f = fopen(USBCART_AUTOMOUNT_PATH, "rb");
     if (!f) return;

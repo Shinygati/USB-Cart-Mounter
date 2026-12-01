@@ -53,8 +53,27 @@ FS either; it builds the patcher applications and the project's SD files.
    generated personal ZIP to the SD root. The complete-release option reads the
    `SD-Files` folder beside the patcher.
 
-6. Boot **USB Cart Mounter - SYS** in hekate with the cartridge slot empty.
-   The EMU entry is provided but has not been validated to the same extent as sysNAND.
+6. Keep the official **hekate 6.5.5 / Nyx 1.9.5** support files on the SD card,
+   including its unmodified `bootloader/sys/emummc.kipm`. In hekate's **Payloads**
+   menu, launch `USBCartMounter-hekate-6.5.5.bin`, then select **USB Cart Mounter - SYS**
+   or **USB Cart Mounter - EMU** in **More configs**, with the cartridge slot empty.
+   The compatibility payload is included under `SD-Files/bootloader/payloads`.
+
+The compatibility hekate uses `usbcart=1` only in USB Cart Mounter entries. Existing
+normal sysNAND and emuMMC entries retain their normal FS loading path. Atmosphère
+and the official emuMMC module are unchanged. Normal boot entries disable USB Cart
+Mounter's auto-mounting. The compatibility payload uses hekate's normal update
+mechanism for older bootloader/reboot payloads to retain compatibility after reboot.
+A detected FS other than **23.5.0
+exFAT** skips the USB Cart Mounter replacement and continues booting the selected
+NAND normally, provided hekate supports that firmware. The overlay displays an
+unsupported-FS warning and blocks mounting for that boot. The handoff is recorded
+at `sd:/config/usbcart/boot_status.txt`.
+
+This compatibility build passes compilation and startup-bridge emulation checks;
+booting and sleep/wake on a real Switch still need validation. Regenerate your
+personal `fs.kip` with this release's patcher: the older generated KIP does not
+match this compatibility payload. FS dumps and generated KIPs are never bundled.
 
 `<console-id>` is the folder under `backup`. The hekate dump tool reads system eMMC;
 the dumped FS must match the firmware and variant you intend to boot. The patcher
@@ -137,7 +156,7 @@ devkitPro/MSYS2 can be installed from the official base archive; a missing
 metadata and SHA-512 verification. Pacman installs missing packages and performs its
 required synchronized updates. Protected installations may require administrator rights.
 
-Build dependencies are devkitA64, libnx, Switch tools, `switch-libzstd`, curl, zlib/minizip,
+Build dependencies are devkitA64, devkitARM, a host C compiler, libnx, Switch tools, `switch-libzstd`, curl, zlib/minizip,
 mbedTLS, FreeType, HarfBuzz, PNG and bzip2 portlibs; Windows .NET Framework 4.x;
 and .NET SDK 10 for Linux packaging. The build fetches the pinned libusbhsfs and
 libultrahand sources, applies the included libusbhsfs patch, and downloads the GUI
@@ -217,7 +236,9 @@ USB Cart Mounter builds on the work of many homebrew projects:
 - **Atmosphère** (Atmosphere-NX; SciresM and contributors) — the custom firmware
   USB Cart Mounter runs on. Its `gc_types.hpp` game-card definitions and `emummc`
   KIP/FS-injection design were used as references.
-- **hekate** (CTCaer) — loads the patched FS at boot via `kip1=`.
+- **hekate** (CTCaer) — loads the patched FS at boot via `kip1=`. The opt-in
+  [compatibility payload](bootloader/README.md) adds the FS layout integration
+  and firmware fallback while retaining the official emuMMC module.
 - **devkitPro** (WinterMute and the devkitPro team) — the devkitA64 toolchain, libnx and
   the Switch portlibs.
 - **libusbhsfs** (DarkMatterCore / Pablo Curiel) — the USB mass-storage filesystem driver
