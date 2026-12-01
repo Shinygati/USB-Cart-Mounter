@@ -163,6 +163,12 @@ libultrahand sources, applies the included libusbhsfs patch, and downloads the G
 and AppImage packaging dependencies. Internet access is required to download missing
 dependencies.
 
+The complete modified Hekate/Nyx source is included under
+[`bootloader/hekate/`](bootloader/hekate/UPSTREAM.md). The release build compiles
+that local source tree, including our compatibility changes and menu subtitle.
+To build just Hekate and Nyx, run `bash bootloader/build_hekate.sh` in the
+devkitPro MSYS2/WSL shell from a path without spaces.
+
 The Switch components build in a temporary workspace without spaces, so the repository
 can remain in a folder named `USB Cart Mounter`. Successful component binaries are copied
 back, and release outputs are written to:

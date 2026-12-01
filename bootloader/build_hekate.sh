@@ -4,17 +4,14 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
 export DEVKITARM="${DEVKITARM:-$DEVKITPRO/devkitARM}"
-COMMIT=9593272c54f8dc127a5a25f91e1ac90e1be6205d
-DEP="$HERE/deps/hekate"
-if [ ! -f "$DEP/Makefile" ]; then
-    mkdir -p "$HERE/deps"
-    bash "$HERE/../common/fetch_dependency.sh" CTCaer/hekate "$COMMIT" "$DEP"
-fi
-PATCH="$HERE/hekate-6.5.5.patch"
-if ! git -C "$DEP" apply --no-index --reverse --check "$PATCH" >/dev/null 2>&1; then
-    git -C "$DEP" apply --no-index --check "$PATCH"
-    git -C "$DEP" apply --no-index "$PATCH"
-fi
+# The complete modified source is committed beside this script.
+DEP="$HERE/hekate"
+for required in Makefile Versions.inc LICENSE bootloader/hos/hos.c nyx/nyx_gui/frontend/gui.c; do
+    if [ ! -f "$DEP/$required" ]; then
+        echo "Missing bundled Hekate source: $DEP/$required. Download the complete project source." >&2
+        exit 1
+    fi
+done
 cp "$HERE/compat/usbcart_compat.inl" "$HERE/compat/usbcart_layout.h" "$DEP/bootloader/hos/"
 # Only Nyx branding is changed; the official emuMMC module is never rebuilt.
 make -C "$DEP" clean MODULEDIRS=
@@ -29,5 +26,5 @@ printf '%s\n' 'USB Cart Mounter modifications, 2026-12-01. Based on hekate 6.5.5
     --exclude='loader/payload_00.h' --exclude='loader/payload_01.h' \
     --exclude='tools/lz/lz77' --exclude='tools/bin2c/bin2c' \
     -czf "$HERE/USBCartMounter-hekate-6.5.5-source.tar.gz" \
-    Makefile Versions.inc LICENSE USB-Cart-Mounter-CHANGES.txt bootloader bdk loader tools nyx)
+    Makefile Versions.inc LICENSE USB-Cart-Mounter-CHANGES.txt bootloader bdk loader tools nyx modules res README.md README_BOOTLOGO.md UPSTREAM.md .gitignore)
 echo "Built USB Cart Mounter hekate compatibility payload (official emuMMC unchanged)."

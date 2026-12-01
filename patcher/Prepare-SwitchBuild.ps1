@@ -16,11 +16,11 @@ foreach ($name in @('common','source','sysmodule','overlay','manager','bootloade
     $source = Join-Path $root $name
     $destination = Join-Path $buildRoot $name
     # Exclude the Manager binary by name: '*.nro' would also exclude Makefile.nro.
-    $copyLog = & robocopy.exe $source $destination /E /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP /XD build out release debug /XF *.kip *.kip1 *.kips *.o *.d *.elf *.nso *.nsp USBCartManager.nro *.ovl *.npdm *.nacp
+    $copyLog = & robocopy.exe $source $destination /E /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP /XD build out release debug output /XF *.kip *.kip1 *.kips *.o *.d *.elf *.nso *.nsp USBCartManager.nro *.ovl *.npdm *.nacp
     $copyExit = $LASTEXITCODE
     if ($copyExit -ge 8) { $copyLog | Out-Host; throw "Could not copy the $name component into the build workspace (robocopy exit $copyExit)." }
 }
-foreach ($required in @('sysmodule\Makefile.sysmodule','sysmodule\build_sysmodule.sh','overlay\Makefile.overlay','overlay\build_overlay.sh','manager\Makefile.nro','bootloader\build_hekate.sh','bootloader\hekate-6.5.5.patch')) {
+foreach ($required in @('sysmodule\Makefile.sysmodule','sysmodule\build_sysmodule.sh','overlay\Makefile.overlay','overlay\build_overlay.sh','manager\Makefile.nro','bootloader\build_hekate.sh','bootloader\hekate\Makefile','bootloader\hekate\Versions.inc','bootloader\hekate\LICENSE','bootloader\hekate\bootloader\hos\hos.c','bootloader\hekate\nyx\nyx_gui\frontend\gui.c')) {
     if (!(Test-Path -LiteralPath (Join-Path $buildRoot $required) -PathType Leaf)) { throw "Required build input was not staged: $required" }
 }
 Write-Output $buildRoot

@@ -9,16 +9,20 @@ Build with `bash bootloader/build_hekate.sh` from the repository root in a
 devkitPro MSYS2/WSL shell in a path without spaces. It requires devkitARM, GNU Make
 and a host C compiler. The Windows launcher stages a path without spaces automatically.
 The normal release launcher installs those dependencies and builds this payload.
-The pinned upstream source is downloaded to `bootloader/deps/hekate`; the
-included patch and compatibility headers are then applied. Nyx is rebuilt with a
-conditional menu label; official emuMMC is not rebuilt or replaced. See [LICENSE](LICENSE) for hekate's GPLv2 license.
+The complete modified Hekate and Nyx source is included in
+[`hekate/`](hekate/UPSTREAM.md) and is visible to Git. The normal build compiles
+this local tree; it does not download Hekate or reapply the reference patch.
+Compatibility headers in `compat/` are synchronized into the tree before building.
+Nyx includes the version subtitle; official emuMMC is not rebuilt or replaced.
+See [LICENSE](LICENSE) for hekate's GPLv2 license.
+
 
 The outputs are `bootloader/USBCartMounter-hekate-6.5.5.bin` and
 `bootloader/USBCartMounter-nyx.bin` (installed as `bootloader/sys/nyx.bin`). Releases place it at
 `SD-Files/bootloader/payloads/USBCartMounter-hekate-6.5.5.bin`. Launch it from the
 official hekate Payloads menu and keep the official hekate 6.5.5 / Nyx 1.9.5
-support files installed. A newer official `update.bin` can supersede this pinned
-payload; update the compatibility port before moving to a newer hekate release.
+support files installed. Launch stock Hekate separately when wanted; this custom
+build retains its own update and reboot payloads.
 The compatibility payload identifies as 6.5.5 revision 4 (ASCII `4`, byte `0x34`). After its first launch,
 hekate's standard update behavior can replace older `bootloader/update.bin` and
 `atmosphere/reboot_payload.bin` bootloader payloads, retaining compatibility after

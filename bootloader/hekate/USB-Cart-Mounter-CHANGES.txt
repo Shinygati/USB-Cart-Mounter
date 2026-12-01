@@ -1,0 +1,3 @@
+USB Cart Mounter modifications, 2026-12-01. Based on hekate 6.5.5, custom ASCII revision 4.
+Modified Versions.inc, loader/link.ld, bootloader/main.c, bootloader/hos/{hos.c,hos.h,hos_config.c,pkg2.c,pkg2.h,pkg3.c}; added compatibility headers. Nyx frontend/gui.c keeps the native version and adds a smaller USB Cart Mounter subtitle only for this custom loader. Official emuMMC is unchanged. Custom restart/update payloads are retained.
+Build with devkitARM and a host C compiler: make MODULEDIRS=
