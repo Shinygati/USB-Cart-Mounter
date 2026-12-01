@@ -2,7 +2,7 @@
  * USB Cart Mounter: the virtual game card inside cm_usb.
  *
  * Included by main.c (shares its state, lock and logging). One card at a time:
- *   Insert(path)  open the NSP on the exFAT drive (as the "image"), build the card layout, import the
+ *   Insert(path)  open the NSP on a supported USB drive (as the "image"), build the card layout, import the
  *                 tickets into es, keep the layout in memory and write a copy to sd:/config/usbcart/card.layout
  *   Eject         drop everything; the generation changes so the FS hook sees the card removed
  *   ReadCard      the FS hook's page reads, answered through the layout (header/HFS0 from memory,
@@ -138,18 +138,29 @@ static int usbcartImageRead(void *user, uint64_t offset, void *buf, size_t size)
     return result;
 }
 
-static bool usbcartIsExfatDevice(const char *path) {
+/* Resolve the mounted filesystem, keeping ums1: distinct from ums10:. */
+static u8 usbcartUsbFileSystem(const char *path) {
     const char *colon = strchr(path, ':');
-    if (!colon) return false;
+    if (!colon || colon[1] != '/') return 0;
     UsbHsFsDevice devs[16];
     const u32 n = usbHsFsListMountedDevices(devs, 16);
     for (u32 i = 0; i < n; i++) {
-        const size_t len = strlen(devs[i].name);   /* "ums0:" */
-        if (len == (size_t)(colon - path + 1) && strncmp(devs[i].name, path, len) == 0) {
-            return devs[i].fs_type == UsbHsFsDeviceFileSystemType_exFAT;
-        }
+        const size_t len = strlen(devs[i].name);
+        if (len == (size_t)(colon - path + 1) && strncmp(devs[i].name, path, len) == 0)
+            return devs[i].fs_type;
     }
-    return false;
+    return 0;
+}
+
+static bool usbcartIsSupportedUsbDevice(const char *path) {
+    const u8 type = usbcartUsbFileSystem(path);
+    return type >= UsbHsFsDeviceFileSystemType_FAT12 && type <= UsbHsFsDeviceFileSystemType_EXT4;
+}
+
+/* FatFs chmod uses FAT attribute bits; NTFS/EXT chmod uses POSIX permissions. */
+static bool usbcartIsFatDevice(const char *path) {
+    const u8 type = usbcartUsbFileSystem(path);
+    return type >= UsbHsFsDeviceFileSystemType_FAT12 && type <= UsbHsFsDeviceFileSystemType_exFAT;
 }
 
 static bool usbcartHasExtension(const char *path, const char *extension) {
@@ -198,7 +209,7 @@ static Result usbcartInsertLocked(const char *path) {
         usbcartSetMessage("Choose an NSP, NSZ, XCI or XCZ image");
         return CM_RESULT(UsbCartErr_NotNsp);
     }
-    if (isUsbPath(path) && !usbcartIsExfatDevice(path)) { usbcartSetMessage("The USB drive is not exFAT"); return CM_RESULT(UsbCartErr_NotExfat); }
+    if (isUsbPath(path) && !usbcartIsSupportedUsbDevice(path)) { usbcartSetMessage("USB drive unavailable or filesystem unsupported"); return CM_RESULT(UsbCartErr_UnsupportedUsbFs); }
 
     usbcartCardDropLocked("Replaced by a new card");
     memset(&g_usbcart_status, 0, sizeof(g_usbcart_status));

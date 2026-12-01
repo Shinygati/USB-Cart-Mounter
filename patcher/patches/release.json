@@ -1,9 +1,10 @@
 {
   "source_sha256": "3242ebce2eac258bd35cac7bc111bac665cb0c6e07f680a4fe5fccf9b11d6936",
   "source_size": 2568768,
-  "target_sha256": "b233937955de4ff80f7f675f70876c15a678935f8ecd55b3862bbee5318f8685",
+  "target_sha256": "0dd236aad8a6f5eb95f106e209790fc7a99cf27eab0d309fe2bb3f18cbd8ea77",
   "target_size": 2989980,
   "firmware": "23.5.0 exFAT",
   "format": 1,
-  "patch_sha256": "121d4a8bc00c1db6bad26718e9e8a1c2d7949a47d902779979571175179209b8"
+  "patch_sha256": "1b54f7cb271df5e83d6a97d1ef942e79a7a9c33dedc4bace4ec56e504a0e94d6",
+  "build_revision": "r11-reconnect"
 }

@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from kip_tool import Kip
 
 PREFIX_SIZE = 0x10000
-BUILD_REVISION = "r10-profiles"
+BUILD_REVISION = "r11-reconnect"
 NOP = 0xD503201F
 FIRMWARE_DIR = ROOT / "fs_hook/firmware"
 DEFAULT_PROFILE_PATH = FIRMWARE_DIR / "23.5.0-exfat-runtime.json"

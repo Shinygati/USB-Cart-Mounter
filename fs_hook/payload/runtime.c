@@ -152,7 +152,7 @@ extern void usbcart_original_detect(void *callback, void *arg);
 static UsbCartFsIpc usbcart_ipc;
 static UsbCartFsTransport usbcart_inner;
 static UsbCartFsBackend usbcart_backend;
-static u32 usbcart_bound;      /* set once by the worker, after usbcart_backend is ready */
+static u32 usbcart_bound;      /* worker rebinds after the cm_usb session closes */
 static u32 usbcart_card_gen;   /* generation of the USB Cart Mounter card present now; 0 = none     */
 static u32 usbcart_activated_gen; /* card generation FS last activated; 0 = none / deactivated */
 static void *detect_callback, *detect_arg; /* FS's detection callback (RegisterDetectionEventCallback) */
@@ -258,6 +258,7 @@ __attribute__((noinline)) static void try_bind(TipcService *sm) {
         rc = MAKERESULT(Module_Libnx, LibnxError_NotFound);
     if (R_SUCCEEDED(rc))
         rc = tipcDispatchIn(sm, 1, name, .out_handle_attrs = {SfOutHandleAttr_HipcMove}, .out_handles = &session);
+    lock_card();
     if (R_SUCCEEDED(rc))
         rc = usbcartFsIpcBind(&usbcart_ipc, session, &usbcart_inner);
     if (R_SUCCEEDED(rc)) {
@@ -267,12 +268,13 @@ __attribute__((noinline)) static void try_bind(TipcService *sm) {
         wrapped.read = bounce_read;
         rc = usbcartFsBackendInit(&usbcart_backend, &wrapped);
     }
+    if (R_SUCCEEDED(rc))
+        __atomic_store_n(&usbcart_bound, 1, __ATOMIC_RELEASE);
+    unlock_card();
     lock_report();
     report.bind_result = rc;
     unlock_report();
-    if (R_SUCCEEDED(rc))
-        __atomic_store_n(&usbcart_bound, 1, __ATOMIC_RELEASE);
-    else if (session != INVALID_HANDLE)
+    if (R_FAILED(rc) && session != INVALID_HANDLE)
         svcCloseHandle(session);
 }
 
@@ -284,7 +286,19 @@ __attribute__((noinline)) static void poll_card(void) {
     lock_card();
     const UsbCartFsResult rc = usbcartFsBackendRefresh(&usbcart_backend);
     const u32 now = (!rc && usbcart_backend.info.inserted) ? usbcart_backend.info.generation : 0;
+    const bool disconnected = R_VALUE(rc) == KERNELRESULT(ConnectionClosed) || R_VALUE(rc) == KERNELRESULT(InvalidHandle);
+    if (disconnected) {
+        __atomic_store_n(&usbcart_bound, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&usbcart_activated_gen, 0, __ATOMIC_RELEASE);
+        if (usbcart_ipc.service.session != INVALID_HANDLE) svcCloseHandle(usbcart_ipc.service.session);
+        usbcart_ipc.service.session = INVALID_HANDLE;
+    }
     unlock_card();
+    if (disconnected) {
+        lock_report();
+        report.bind_result = rc;
+        unlock_report();
+    }
     if (rc && rc != UsbCartFs_NoCard)
         virtual_error(rc);
     const u32 before = __atomic_exchange_n(&usbcart_card_gen, now, __ATOMIC_ACQ_REL);

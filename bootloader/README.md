@@ -23,11 +23,12 @@ The outputs are `bootloader/USBCartMounter-hekate-6.5.5.bin` and
 official hekate Payloads menu and keep the official hekate 6.5.5 / Nyx 1.9.5
 support files installed. Launch stock Hekate separately when wanted; this custom
 build retains its own update and reboot payloads.
-The compatibility payload identifies as 6.5.5 revision 4 (ASCII `4`, byte `0x34`). After its first launch,
+The compatibility payload identifies as 6.5.5 revision 5 (ASCII `5`, byte `0x35`). After its first launch,
 hekate's standard update behavior can replace older `bootloader/update.bin` and
 `atmosphere/reboot_payload.bin` bootloader payloads, retaining compatibility after
 reboot. These are bootloader updates; the official emuMMC module is retained.
-Revision 4 corrects version ordering against the official release (ASCII `1`,
+Revision 5 matches the FS payload with connection recovery; regenerate your personal FS KIP with the matching delta.
+Revision 4 corrected version ordering against the official release (ASCII `1`,
 byte `0x31`), so its updater cannot replace this build with stock 6.5.5. The
 release also supplies `atmosphere/reboot_payload.bin` explicitly. When explicitly launched, this build retains its own update and reboot payloads,
 including over newer stock versions. Launch stock Hekate separately when wanted.

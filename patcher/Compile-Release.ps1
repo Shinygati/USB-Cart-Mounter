@@ -62,6 +62,10 @@ $hekateSource = Join-Path $componentRoot ('bootloader\' + $hekateSourceName)
 if (!(Test-Path -LiteralPath $hekateSource)) { throw 'Missing corresponding hekate source archive. Build the compatibility payload before packaging.' }
 Copy-Item -LiteralPath $hekateSource -Destination (Join-Path $stage $hekateSourceName)
 if (!$PackageOnly) { Copy-Item -LiteralPath $hekateSource -Destination (Join-Path $root ('bootloader\' + $hekateSourceName)) -Force }
+$usbLicense = Join-Path $sd 'licenses\libusbhsfs'
+New-Item -ItemType Directory -Force $usbLicense | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'sysmodule\licenses\libusbhsfs-GPL-2.0-or-later.md') -Destination $usbLicense
+Copy-Item -LiteralPath (Join-Path $root 'sysmodule\licenses\README.txt') -Destination $usbLicense
 $flag = Join-Path $sd 'atmosphere\contents\420000000000CA4D\flags\boot2.flag'
 New-Item -ItemType Directory -Force ([IO.Path]::GetDirectoryName($flag)) | Out-Null
 [IO.File]::WriteAllBytes($flag, [byte[]]@())

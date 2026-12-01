@@ -1,8 +1,8 @@
 # USB Cart Mounter
 
-USB Cart Mounter lets your Switch mount and play backups from an exFAT USB drive or MicroSD card
+USB Cart Mounter lets your Switch mount and play backups from a supported USB drive or MicroSD card
 as if they were a cartridge, with nothing in the card slot and without modifying
-Atmosphère itself. Put an NSP, XCI, NSZ or XCZ on an exFAT USB drive or in `sd:/games`, select it in the
+Atmosphère itself. Put an NSP, XCI, NSZ or XCZ on a supported USB drive or in `sd:/games`, select it in the
 overlay, and it appears on the HOME menu like a real game card.
 
 It grew out of an earlier project that mounted backups from USB and relied on
@@ -16,7 +16,7 @@ port and release delta.
 ## Requirements
 
 - A Switch on **system firmware 23.5.0 (exFAT)**, running Atmosphère and booted via hekate.
-- An exFAT USB drive, or a MicroSD card formatted as FAT32 or exFAT.
+- A USB drive formatted as FAT12/16/32, exFAT, NTFS or EXT2/3/4, or a MicroSD card formatted as FAT32 or exFAT.
 - **Your own original FS dump** matching the supported firmware and exFAT variant (an sd card formatted as fat32 still works).
 - The **USB Cart Mounter FS Patcher** for Windows or Linux to generate your personal `fs.kip`.
 - The console's `prod.keys` (you must dump this file yourself) at `sd:/prod.keys`.
@@ -28,6 +28,14 @@ port and release delta.
 **Every user must provide their own FS dump and run the patcher.** Public releases
 do not include `fs.kip`, an FS dump, or console keys. A source build does not generate
 FS either; it builds the patcher applications and the project's SD files.
+
+This release adds FS reconnection after `cm_usb` restarts. Regenerate your personal
+FS KIP with the matching patch and copy the matching Hekate/SD files together.
+The public update also includes a source PowerShell patcher: run
+`./Apply-Patch.ps1 -SourceDump "path/to/FS_exfat.kip1"` from its extracted folder.
+It uses the same validated delta format as the GUI and creates a private personal
+ZIP containing the generated KIP and the bundled SD files. Configuration is stored
+under `sd:/config/usbcart/`; remove old VCM overlays to avoid running an older build.
 
 1. Extract the release ZIP. Keep the `SD-Files` folder beside
    `USBCartMounter-Patcher.exe` or `USBCartMounter-Patcher-x86_64.AppImage`.
@@ -156,12 +164,20 @@ devkitPro/MSYS2 can be installed from the official base archive; a missing
 metadata and SHA-512 verification. Pacman installs missing packages and performs its
 required synchronized updates. Protected installations may require administrator rights.
 
-Build dependencies are devkitA64, devkitARM, a host C compiler, libnx, Switch tools, `switch-libzstd`, curl, zlib/minizip,
+Build dependencies are devkitA64, devkitARM, a host C compiler, libnx, Switch tools, `switch-libzstd`, `switch-ntfs-3g`, `switch-lwext4`, curl, zlib/minizip,
 mbedTLS, FreeType, HarfBuzz, PNG and bzip2 portlibs; Windows .NET Framework 4.x;
 and .NET SDK 10 for Linux packaging. The build fetches the pinned libusbhsfs and
 libultrahand sources, applies the included libusbhsfs patch, and downloads the GUI
 and AppImage packaging dependencies. Internet access is required to download missing
 dependencies.
+
+USB filesystem support uses the GPL build of libusbhsfs and links NTFS-3G and lwext4.
+The Switch still requires the supported **23.5.0 exFAT firmware variant**, regardless
+of the USB drive format. USB discovery and scans run off the overlay UI thread;
+completed lists are cached by cm_usb. Press B to return to Ultrahand while loading;
+the scan continues even when you close Ultrahand and return to HOME. Reopen the
+overlay to see the completed list. Folder and game names wrap and use the selected
+light-blue theme colour.
 
 The complete modified Hekate/Nyx source is included under
 [`bootloader/hekate/`](bootloader/hekate/UPSTREAM.md). The release build compiles

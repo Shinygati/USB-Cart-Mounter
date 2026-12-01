@@ -3,11 +3,11 @@
  *
  * Superset of CartMount v1's cm_usb (same title id, same "cm:usb" service, commands 0..15 unchanged),
  * plus USB Cart Mounter's virtual game card (commands 16+, see common/usbcart_ipc.h): it builds the card
- * layout from an NSP on the exFAT drive, imports its tickets, and serves card reads to the patched FS.
+ * layout from an NSP on a supported USB drive, imports its tickets, and serves card reads to the patched FS.
  *
  * Original description:
  *
- * Owns USB mass storage (exFAT / FAT32 via libusbhsfs) for the whole time the
+ * Owns USB mass storage (FAT, exFAT, NTFS and EXT via libusbhsfs GPL) for the whole time the
  * console is on, so the virtual game card in ams.mitm can keep reading after the overlay
  * closes. Serves "cm:usb":
  *   - device listing and directory browsing (for the Ultrahand overlay)
@@ -44,8 +44,8 @@ void usbHsFsCartMountGetLinkInfo(u16 *max_packet, u16 *max_burst);
 #include "image_storage.h"
 #include "usbcart_boot_status.h"
 
-/* Room for bounded Zstandard windows and NCZ block caches. */
-#define INNER_HEAP_SIZE  0x2000000
+/* 24 MiB keeps bounded NCZ caches while leaving more memory for system services. */
+#define INNER_HEAP_SIZE  0x1800000
 
 #define CM_MODULE        0x1C5 /* arbitrary homebrew result module */
 #define CM_RESULT(d)     MAKERESULT(CM_MODULE, d)
@@ -61,7 +61,7 @@ enum {
     CmUsbErr_WriteFailed  = 9,
     CmUsbErr_FsFailed     = 10,
     UsbCartErr_NotNsp         = 20,
-    UsbCartErr_NotExfat       = 21,
+    UsbCartErr_UnsupportedUsbFs       = 21,
     UsbCartErr_BuildFailed    = 22,
     UsbCartErr_NoCard         = 23,
     UsbCartErr_StaleCard      = 24,
@@ -133,6 +133,7 @@ static Result g_last_result = 0;
 static void usbcartCardDropLocked(const char *why);
 static Result usbcartOpenImageLocked(const char *path);
 static int usbcartImageRead(void *user, uint64_t offset, void *buf, size_t size);
+static bool usbcartIsFatDevice(const char *path);
 
 /* Card reads can run on behalf of FS. Log through a worker so they never call
  * back into FS while it waits for cm_usb. Overflow drops the oldest log line. */
@@ -144,6 +145,7 @@ static Thread g_log_thread;
 static char g_log_queue[LOG_QUEUE_SIZE][320];
 static u32 g_log_head, g_log_count;
 static bool g_clear_games_cache;
+static bool usbcartScanOwnsUsbCache(void);
 
 static void logLine(const char *fmt, ...) {
     char line[320];
@@ -180,7 +182,10 @@ static void logThreadFunc(void *arg) {
                 g_log_count--;
             }
             mutexUnlock(&g_log_lock);
-            if (clear_cache) { remove(GAMES_CACHE_PATH); remove(USBCART_GAMES_CACHE_PATH); }
+            if (clear_cache) {
+                remove(GAMES_CACHE_PATH);
+                if (!usbcartScanOwnsUsbCache()) remove(USBCART_GAMES_CACHE_PATH);
+            }
             if (!have_line) break;
             FILE *f = fopen("sdmc:/atmosphere/logs/cartmount_usb.log", "a");
             if (f) { fprintf(f, "%s\n", line); fclose(f); }
@@ -285,9 +290,11 @@ static void closeImageLocked(const char *why) {
 /* Called from libusbhsfs' thread when devices change. */
 /* The overlay caches the game list in this file; it is only valid while the drive stays connected. */
 static u32 g_prev_fs_count = 0;
+static u32 g_scan_usb_epoch;
 
 static void onUsbChange(const UsbHsFsDevice *devices, u32 count, void *user) {
     (void)user;
+    __atomic_fetch_add(&g_scan_usb_epoch, 1, __ATOMIC_RELEASE);
     if (count != g_prev_fs_count) {   /* drive connected or removed: the cached game lists are stale */
         mutexLock(&g_log_lock);
         g_clear_games_cache = true;
@@ -639,7 +646,7 @@ static void cmdDeleteFile(const IpcRequest *req, IpcResponse *resp) {
     if (!isUsbPath(path)) { resp->rc = CM_RESULT(CmUsbErr_BadPath); return; }
     lockState();
     int ok = unlink(path) == 0 || errno == ENOENT;
-    if (!ok) {
+    if (!ok && usbcartIsFatDevice(path)) {
         /* A read-only attribute blocks deletion on FAT/exFAT: clear it and retry. */
         chmod(path, FAT_AM_ARC);
         ok = unlink(path) == 0 || errno == ENOENT;
@@ -683,7 +690,7 @@ static void cmdClearReadOnly(const IpcRequest *req, IpcResponse *resp) {
     if (!copyPathArg(req, 0, path, sizeof(path))) { resp->rc = CM_RESULT(CmUsbErr_BadArg); return; }
     if (!isUsbPath(path)) { resp->rc = CM_RESULT(CmUsbErr_BadPath); return; }
     lockState();
-    const u32 n = clearReadOnlyRecursive(path, 0);
+    const u32 n = usbcartIsFatDevice(path) ? clearReadOnlyRecursive(path, 0) : 0;
     mutexUnlock(&g_lock);
     logLine("cleared read-only/hidden/system flags on %u file(s) under %s", n, path);
     ipcRespondData(resp, &n, sizeof(n));
@@ -691,6 +698,7 @@ static void cmdClearReadOnly(const IpcRequest *req, IpcResponse *resp) {
 
 #include "usbcart_card.inc"
 #include "usbcart_fsstatus.inc"
+#include "usbcart_scan.inc"
 
 static void handler(void *user, const IpcRequest *req, IpcResponse *resp) {
     (void)user;
@@ -715,6 +723,8 @@ static void handler(void *user, const IpcRequest *req, IpcResponse *resp) {
         case UsbCartCmd_Eject:           cmdUsbCartEject(resp);              break;
         case UsbCartCmd_GetCardInfo:     cmdUsbCartGetCardInfo(req, resp);   break;
         case UsbCartCmd_ReadCard:        cmdUsbCartReadCard(req, resp);      break;
+        case UsbCartCmd_StartGameScan:   cmdStartGameScan(req, resp);        break;
+        case UsbCartCmd_GetGameScan:     cmdGetGameScan(resp);               break;
         default: resp->rc = MAKERESULT(11, 221); /* sf::ResultUnknownCommand-equivalent */ break;
     }
 }
@@ -743,6 +753,7 @@ int main(int argc, char **argv) {
     (void)argc; (void)argv;
     mutexInit(&g_lock);
     mutexInit(&g_log_lock);
+    mutexInit(&g_game_scan_lock);
     /* hekate records an unsupported-FS fallback before launching the selected NAND. */
     FILE *boot_status = fopen(USBCART_BOOT_STATUS_PATH, "rb");
     if (boot_status) {

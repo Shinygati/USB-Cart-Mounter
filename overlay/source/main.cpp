@@ -1,7 +1,7 @@
 /*
- * USB Cart Mounter: Ultrahand overlay (sysNAND, stock Atmosphère, exFAT USB drives).
+ * USB Cart Mounter: Ultrahand overlay (sysNAND, stock Atmosphère, supported USB drives).
  *
- * Lists the .nsp games on exFAT USB drives (through the cm_usb sysmodule) and inserts the selected
+ * Lists the .nsp games on supported USB drives (through the cm_usb sysmodule) and inserts the selected
  * one as a virtual game card: cm_usb builds the card and imports the tickets, the patched FS
  * (hekate kip1=) presents it to HOME like an inserted cartridge, reading it from the drive.
  *
@@ -18,6 +18,7 @@
 #include <sys/stat.h>
 #include <cctype>
 #include <cstdlib>
+#include <atomic>
 
 #include "usbcart_ipc.h"
 #include "usbcart_image_path.h"
@@ -127,7 +128,7 @@ namespace {
        of the overlay, with the format/size/status on a smaller line underneath. */
     class GameListItem : public tsl::elm::ListItem {
     public:
-        GameListItem(const std::string &name, const std::string &info) : tsl::elm::ListItem(name, info) {
+        GameListItem(const std::string &name, const std::string &info, bool contentName = false) : tsl::elm::ListItem(name, info), m_contentName(contentName) {
             m_listItemHeight = 96;
         }
 
@@ -142,7 +143,7 @@ namespace {
             if (m_touched && Element::getInputMode() == tsl::InputMode::Touch)
                 renderer->drawRect(this->getX() + 4, this->getY(), this->getWidth() - 8, this->getHeight(), a(tsl::clickColor));
             if (m_lines.empty()) Wrap(renderer);
-            const tsl::Color nameColor = m_focused ? tsl::selectedTextColor : tsl::defaultTextColor;
+            const tsl::Color nameColor = (m_contentName || m_focused) ? tsl::selectedTextColor : tsl::defaultTextColor;
             const s32 x = this->getX() + 19;
             s32 y = this->getY() + (m_lines.size() == 1 ? 38 : 28);
             for (const auto &l : m_lines) {
@@ -159,6 +160,7 @@ namespace {
 
     private:
         static constexpr u32 kNameSize = 21;
+        bool m_contentName;
         std::vector<std::string> m_lines;
 
         void Wrap(tsl::gfx::Renderer *r) {
@@ -170,11 +172,13 @@ namespace {
     /* cm:usb client (from CartMount v1) + USB Cart Mounter commands     */
     /* ------------------------------------------------------------------ */
 
+    thread_local TipcService *g_scan_sm = nullptr;
+    std::atomic<bool> g_scan_cancel{false}, g_scan_done{false};
     bool HasService(const char *name) {
         /* Atmosphère sm extension 65100 (AtmosphereHasService) over TIPC: never blocks. */
         const SmServiceName sn = smEncodeName(name);
         u8 has = 0;
-        if (R_FAILED(tipcDispatchInOut(smGetServiceSessionTipc(), 65100, sn, has))) return false;
+        if (R_FAILED(tipcDispatchInOut(g_scan_sm ? g_scan_sm : smGetServiceSessionTipc(), 65100, sn, has))) return false;
         return has != 0;
     }
 
@@ -184,7 +188,14 @@ namespace {
             bool m_ok = false;
         public:
             explicit Session(const char *name) {
-                if (HasService(name)) m_ok = R_SUCCEEDED(smGetService(&m_s, name));
+                if (!HasService(name)) return;
+                if (g_scan_sm) {
+                    Handle handle = INVALID_HANDLE;
+                    const SmServiceName sn = smEncodeName(name);
+                    Result rc = tipcDispatchIn(g_scan_sm, 1, sn,
+                        .out_handle_attrs = {SfOutHandleAttr_HipcMove}, .out_handles = &handle);
+                    if (R_SUCCEEDED(rc)) { serviceCreate(&m_s, handle); m_ok = true; }
+                } else m_ok = R_SUCCEEDED(smGetService(&m_s, name));
             }
             ~Session() { if (m_ok) serviceClose(&m_s); }
             bool ok() const { return m_ok; }
@@ -210,7 +221,9 @@ namespace {
         Session s(CM_USB_SERVICE_NAME);
         if (!s.ok()) return NotRunning;
         out.clear();
-        constexpr u32 Chunk = 64;
+        // The server accepts the output-buffer capacity. Larger pages avoid
+        // re-enumerating a large directory for every 64 entries.
+        constexpr u32 Chunk = 256;
         std::vector<CmDirEntry> buf(Chunk);
         u32 offset = 0;
         while (true) {
@@ -221,6 +234,7 @@ namespace {
             );
             if (R_FAILED(rc)) return rc;
             for (u32 i = 0; i < res.count; i++) out.push_back(buf[i]);
+            if (g_scan_sm && g_scan_cancel.load()) return 0;
             offset += res.count;
             if (res.count == 0 || offset >= res.total || out.size() >= 2000) break;
         }
@@ -234,6 +248,23 @@ namespace {
             .buffer_attrs = { SfBufferAttr_HipcMapAlias | SfBufferAttr_Out },
             .buffers      = { { out, sizeof(*out) } },
         );
+    }
+
+    Result UsbStartGameScan(bool sdSource) {
+        Session s(CM_USB_SERVICE_NAME);
+        if (!s.ok()) return NotRunning;
+        const u32 source = sdSource ? 1 : 0;
+        return serviceDispatchIn(s.get(), UsbCartCmd_StartGameScan, source);
+    }
+    Result UsbGetGameScan(UsbCartGameScanStatus *out) {
+        Session s(CM_USB_SERVICE_NAME);
+        if (!s.ok()) return NotRunning;
+        return serviceDispatchOut(s.get(), UsbCartCmd_GetGameScan, *out);
+    }
+    bool BackgroundScanRunning(bool sdSource) {
+        UsbCartGameScanStatus status{};
+        return R_SUCCEEDED(UsbGetGameScan(&status)) && status.version == 1 &&
+               status.state == UsbCartScan_Running && status.sd_source == (sdSource ? 1u : 0u);
     }
 
     Result UsbCartInsert(const std::string &path, UsbCartCardStatus *out) {
@@ -272,8 +303,8 @@ namespace {
         return rc;
     }
 
-    /* libusbhsfs UsbHsFsDeviceFileSystemType_exFAT. USB Cart Mounter only uses exFAT drives. */
-    constexpr u8 FsTypeExfat = 4;
+    // FAT12/16/32, exFAT, NTFS, EXT2/3/4 from the libusbhsfs GPL build.
+    bool SupportedUsbFileSystem(u8 type) { return type >= 1 && type <= 8; }
 
     /* ------------------------------------------------------------------ */
     /* Settings                                                            */
@@ -319,7 +350,7 @@ namespace {
     }
 
     /* ------------------------------------------------------------------ */
-    /* Game list: base-game .nsp files on exFAT drives                     */
+    /* Game list: base-game .nsp files on supported USB drives                     */
     /* ------------------------------------------------------------------ */
 
     struct Game {
@@ -330,8 +361,8 @@ namespace {
 
     std::vector<Game> g_games;
     bool g_scanned = false;
-    bool g_has_exfat = false;
-    bool g_has_other_fs = false;
+    bool g_has_usb = false;
+    bool g_has_unsupported_fs = false;
     bool g_sd_available = false;
     std::string g_folder;   /* overlay's current folder, relative to the drive root ("" = top) */
     std::string g_focus_target;  /* after going up, the child folder to re-focus ("" = none) */
@@ -350,6 +381,11 @@ namespace {
     }
 
     /* Match all parts before showing a single entry; never list part 1+ as games. */
+    Thread g_scan_thread{};
+    bool g_scan_open = false, g_scan_force = false;
+    bool g_scan_failed = false;
+    Result g_scan_error = 0;
+
     bool SplitSize(const std::vector<CmDirEntry> &entries, const UsbCartImageName &name, u64 &size) {
         bool seen[USBCART_MAX_IMAGE_PARTS] = {};
         u64 sizes[USBCART_MAX_IMAGE_PARTS] = {};
@@ -379,11 +415,11 @@ namespace {
     }
 
     void ScanDir(const std::string &dir, int depth, std::vector<Game> &out) {
-        if (depth > 8 || out.size() >= 1000) return;
+        if (g_scan_cancel.load() || depth > 8 || out.size() >= 1000) return;
         std::vector<CmDirEntry> entries;
         if (R_FAILED(UsbReadDirectory(dir, entries))) return;
         for (const auto &e : entries) {
-            if (out.size() >= 1000) break;
+            if (g_scan_cancel.load() || out.size() >= 1000) break;
             if (e.name[0] == '.') continue;
             UsbCartImageName name;
             const bool image = usbcartImageName(e.name, &name);
@@ -456,7 +492,7 @@ namespace {
        is connected or removed, so the drives are only scanned the first time after a reboot, after a
        drive change, or with "Rescan USB drives". */
     const char *GamesCachePath() { return g_sd_source ? "sdmc:/config/usbcart/sd_games_cache.txt" : "sdmc:/config/usbcart/games_cache.txt"; }
-    constexpr const char *GamesCacheMagic = "USBCART-GAMES 2";
+    constexpr const char *GamesCacheMagic = "USBCART-GAMES 3";
 
     bool LoadGamesCache() {
         FILE *f = std::fopen(GamesCachePath(), "r");
@@ -464,7 +500,7 @@ namespace {
         char line[CM_PATH_MAX + 64];
         int exfat = 0, other = 0;
         bool ok = std::fgets(line, sizeof(line), f) && std::strncmp(line, GamesCacheMagic, std::strlen(GamesCacheMagic)) == 0 &&
-                  std::sscanf(line + std::strlen(GamesCacheMagic), " exfat=%d other=%d", &exfat, &other) == 2;
+                  std::sscanf(line + std::strlen(GamesCacheMagic), " mounted=%d unsupported=%d", &exfat, &other) == 2;
         std::vector<Game> games;
         while (ok && std::fgets(line, sizeof(line), f)) {
             char *tab = std::strchr(line, '\t');
@@ -478,8 +514,10 @@ namespace {
         std::fclose(f);
         if (!ok) return false;
         g_games.swap(games);
-        g_has_exfat = exfat != 0;
-        g_has_other_fs = other != 0;
+        Deduplicate(g_games);
+        std::sort(g_games.begin(), g_games.end(), [](const Game &a, const Game &b) { return strcasecmp(a.name.c_str(), b.name.c_str()) < 0; });
+        g_has_usb = exfat != 0;
+        g_has_unsupported_fs = other != 0;
         g_sd_available = g_sd_source;
         return true;
     }
@@ -489,7 +527,7 @@ namespace {
         mkdir("sdmc:/config/usbcart", 0777);
         FILE *f = std::fopen(GamesCachePath(), "w");
         if (!f) return;
-        std::fprintf(f, "%s exfat=%d other=%d\n", GamesCacheMagic, g_has_exfat ? 1 : 0, g_has_other_fs ? 1 : 0);
+        std::fprintf(f, "%s mounted=%d unsupported=%d\n", GamesCacheMagic, g_has_usb ? 1 : 0, g_has_unsupported_fs ? 1 : 0);
         for (const auto &g : g_games) std::fprintf(f, "%llu\t%s\n", (unsigned long long)g.size, g.path.c_str());
         std::fclose(f);
     }
@@ -497,7 +535,7 @@ namespace {
     void ScanGames(bool force = false) {
         if (!force && LoadGamesCache()) { g_scanned = true; return; }
         g_games.clear();
-        g_has_exfat = g_has_other_fs = false;
+        g_has_usb = g_has_unsupported_fs = false;
         g_sd_available = false;
         std::vector<CmUsbDevice> devices;
         bool listed = false;
@@ -510,15 +548,66 @@ namespace {
         }
         if (!g_sd_source && listed) {
             for (const auto &d : devices) {
-                if (d.fs_type != FsTypeExfat) { g_has_other_fs = true; continue; }
-                g_has_exfat = true;
+                if (!SupportedUsbFileSystem(d.fs_type)) { g_has_unsupported_fs = true; continue; }
+                g_has_usb = true;
                 ScanDir(std::string(d.name) + "/", 0, g_games);
             }
         }
+        if (g_scan_cancel.load()) { g_games.clear(); return; }
         Deduplicate(g_games);
         std::sort(g_games.begin(), g_games.end(), [](const Game &a, const Game &b) { return strcasecmp(a.name.c_str(), b.name.c_str()) < 0; });
         g_scanned = true;
         if (g_sd_available || (listed && !devices.empty())) SaveGamesCache();
+    }
+
+    void ScanWorker(void *) {
+        TipcService sm{};
+        Handle handle = INVALID_HANDLE;
+        Result rc = svcConnectToNamedPort(&handle, "sm:");
+        if (R_SUCCEEDED(rc)) {
+            tipcCreate(&sm, handle);
+            rc = tipcDispatch(&sm, 0, .in_send_pid = true);
+        }
+        if (R_SUCCEEDED(rc)) {
+            g_scan_sm = &sm;
+            // Always hand the request to cm_usb, even if B already closed the
+            // overlay. Shutdown only stops this local status waiter, not the job.
+            rc = UsbStartGameScan(g_sd_source);
+            while (R_SUCCEEDED(rc) && !g_scan_cancel.load()) {
+                UsbCartGameScanStatus status{};
+                rc = UsbGetGameScan(&status);
+                if (R_FAILED(rc)) break;
+                if (status.version != 1 || status.sd_source != (g_sd_source ? 1u : 0u)) { rc = NotRunning; break; }
+                if (status.state == UsbCartScan_Failed) { rc = status.result ? status.result : NotRunning; break; }
+                if (status.state == UsbCartScan_Complete) {
+                    if (LoadGamesCache()) g_scanned = true;
+                    else rc = NotRunning;
+                    break;
+                }
+                svcSleepThread(250000000);
+            }
+            g_scan_sm = nullptr;
+        }
+        if (handle != INVALID_HANDLE) svcCloseHandle(handle);
+        g_scan_failed = R_FAILED(rc);
+        g_scan_error = rc;
+        g_scan_done.store(true, std::memory_order_release);
+    }
+    Result StartScan(bool force) {
+        g_scan_cancel.store(false); g_scan_done.store(false);
+        g_scan_force = force; g_scan_failed = false; g_scan_error = 0;
+        Result rc = threadCreate(&g_scan_thread, ScanWorker, nullptr, nullptr, 0x20000, 0x3b, -2);
+        if (R_FAILED(rc)) return rc;
+        g_scan_open = true;
+        rc = threadStart(&g_scan_thread);
+        if (R_FAILED(rc)) { threadClose(&g_scan_thread); g_scan_open = false; }
+        return rc;
+    }
+    void FinishScan() {
+        if (!g_scan_open) return;
+        threadWaitForExit(&g_scan_thread);
+        threadClose(&g_scan_thread);
+        g_scan_open = false;
     }
 
     std::string g_message;   /* result of the last action, if the sysmodule has none */
@@ -688,7 +777,7 @@ namespace {
             u64 m_last_refresh = 0;
             bool m_rebuild_pending = false;   /* rescan + rebuild next frame (never inside a listener) */
             bool m_scan_pending = false;
-            u64 m_notice_start = 0, m_last_probe = 0;
+            u64 m_notice_start = 0;
             bool m_force_scan = false;        /* "Rescan USB drives": ignore the cache */
             u64 m_start_wait = 0;             /* non-zero while waiting for cm_usb after "On" */
 
@@ -708,6 +797,7 @@ namespace {
                 if (UnsupportedFsFirmware()) {
                     auto *warning = new GameListItem("Unsupported FS firmware / variant", "Requires 23.5.0 exFAT - mounting disabled");
                     warning->setClickListener([](u64 keys) {
+                        if (g_scan_open) return false;
                         if (keys & HidNpadButton_A) { tsl::changeTo<InfoGui>(); return true; }
                         return false;
                     });
@@ -718,6 +808,7 @@ namespace {
                 m_message = new GameListItem("No messages", "Info  -  A: full details");
                 for (tsl::elm::ListItem *it : { m_status, static_cast<tsl::elm::ListItem *>(m_image), static_cast<tsl::elm::ListItem *>(m_message) }) {
                     it->setClickListener([](u64 keys) {
+                        if (g_scan_open) return false;
                         if (keys & HidNpadButton_A) { tsl::changeTo<InfoGui>(); return true; }
                         return false;
                     });
@@ -726,6 +817,7 @@ namespace {
 
                 auto *eject = new tsl::elm::ListItem("Eject virtual game card");
                 eject->setClickListener([this, eject](u64 keys) {
+                        if (g_scan_open) return false;
                     if (keys & HidNpadButton_A) {
                         const Result rc = UsbCartEject();
                         eject->setValue(R_SUCCEEDED(rc) ? "Ejected" : "Failed");
@@ -740,6 +832,7 @@ namespace {
                 const bool running = UsbRunning();
                 auto *power = new tsl::elm::ToggleListItem("Storage service (cm_usb)", running);
                 power->setStateChangedListener([this](bool on) {
+                    if (g_scan_open) return;
                     if (!on) {
                         UsbCartEject();
                         StopUsb();
@@ -756,6 +849,7 @@ namespace {
 
                 auto *source = new tsl::elm::ListItem("Game source", g_sd_source ? "MicroSD (sd:/games)" : "USB hard drive");
                 source->setClickListener([this](u64 keys) {
+                        if (g_scan_open) return false;
                     if (!(keys & HidNpadButton_A)) return false;
                     g_sd_source = !g_sd_source;
                     SaveSource();
@@ -765,7 +859,9 @@ namespace {
                 });
                 list->addItem(source);
 
-                if (!g_scanned && running && LoadGamesCache()) g_scanned = true;
+                const bool backgroundLoading = running && BackgroundScanRunning(g_sd_source);
+                if (backgroundLoading) g_scanned = false;
+                if (!g_scanned && running && !backgroundLoading && LoadGamesCache()) g_scanned = true;
                 m_scan_pending = !g_scanned && running;
 
                 m_auto_path = ReadAutoMount();
@@ -791,10 +887,10 @@ namespace {
                     list->addItem(new tsl::elm::ListItem(g_sd_source ? "MicroSD games loading..." : "USB drive loading..."));
                 } else if (g_sd_source && !g_sd_available) {
                     list->addItem(new tsl::elm::ListItem("Cannot read sd:/games - create the games folder"));
-                } else if (!g_sd_source && !g_has_exfat && g_has_other_fs) {
-                    list->addItem(new tsl::elm::ListItem("Drive is not exFAT (only exFAT is supported)"));
-                } else if (!g_sd_source && !g_has_exfat) {
-                    list->addItem(new tsl::elm::ListItem("No exFAT USB drive found"));
+                } else if (!g_sd_source && !g_has_usb && g_has_unsupported_fs) {
+                    list->addItem(new tsl::elm::ListItem("USB filesystem is not supported by this driver"));
+                } else if (!g_sd_source && !g_has_usb) {
+                    list->addItem(new tsl::elm::ListItem("No supported USB drive found"));
                 } else if (g_games.empty()) {
                     list->addItem(new tsl::elm::ListItem("No NSP/NSZ/XCI/XCZ images found"));
                 }
@@ -803,6 +899,7 @@ namespace {
                 if (!g_folder.empty()) {
                     auto *up = new tsl::elm::ListItem("..", "Back");
                     up->setClickListener([this](u64 keys) {
+                        if (g_scan_open) return false;
                         if (keys & HidNpadButton_A) {
                             const std::string s = g_folder.substr(0, g_folder.size() - 1);
                             const size_t slash = s.rfind('/');
@@ -837,8 +934,9 @@ namespace {
                     char val[32];
                     std::snprintf(val, sizeof(val), "Folder  -  %zu", count);
                     if (first_content.empty()) first_content = name;
-                    auto *fit = new tsl::elm::ListItem(name, val);
+                    auto *fit = new GameListItem(name, val, true);
                     fit->setClickListener([this, child](u64 keys) {
+                        if (g_scan_open) return false;
                         if (keys & HidNpadButton_A) { g_folder = child; g_focus_first = true; m_rebuild_pending = true; return true; }
                         return false;
                     });
@@ -852,9 +950,10 @@ namespace {
                     if (rel.substr(g_folder.size()).find('/') != std::string::npos) continue;
                     if (first_content.empty()) first_content = g.name;
                     const std::string info = ImageType(g.path.c_str()) + "  " + FormatSize(g.size);
-                    auto *item = new GameListItem(g.name, info);
+                    auto *item = new GameListItem(g.name, info, true);
                     const std::string full = g.path;
                     item->setClickListener([this, full](u64 keys) {
+                        if (g_scan_open) return false;
                         if (keys & HidNpadButton_Y) {
                             m_auto_path = (m_auto_path == full) ? std::string() : full;
                             WriteAutoMount(m_auto_path);
@@ -881,6 +980,7 @@ namespace {
 
                 auto *rescan = new tsl::elm::ListItem(g_sd_source ? "Rescan sd:/games" : "Rescan USB drives");
                 rescan->setClickListener([this](u64 keys) {
+                        if (g_scan_open) return false;
                     if (keys & HidNpadButton_A) { m_rebuild_pending = true; m_force_scan = true; g_scanned = false; g_folder.clear(); return true; }
                     return false;
                 });
@@ -890,7 +990,8 @@ namespace {
                 else if (g_focus_first && !first_content.empty()) list->jumpToItem(first_content);
                 g_focus_first = false;
                 frame->setContent(list);
-                this->Refresh();
+                if (!m_scan_pending) this->Refresh();
+                else { m_status->setValue("Loading games"); m_message->setName(g_sd_source ? "MicroSD games loading..." : "USB drive loading..."); }
                 return frame;
             }
 
@@ -912,13 +1013,18 @@ namespace {
                 (void)keysHeld; (void)touchPos; (void)leftJoyStick; (void)rightJoyStick;
                 if (m_scan_pending || m_start_wait != 0) {
                     if (keysDown & HidNpadButton_B) {
-                        m_scan_pending = false; m_start_wait = 0;
-                        g_scanned = true;
+                        // Queue the persistent job before returning to Ultrahand.
+                        // exitServices joins only the short local IPC waiter.
+                        if (!g_scan_open) {
+                            Result rc = StartScan(m_force_scan);
+                            if (R_FAILED(rc)) { g_scan_failed = true; g_scan_error = rc; }
+                        }
                         HideLoadingNotice();
-                        g_message = "Loading cancelled. Select Rescan to try again.";
-                        m_rebuild_pending = true;
+                        return false;
                     }
-                    return true;
+                    // Keep directional navigation alive while the worker loads.
+                    // Action listeners still reject drive operations during a scan.
+                    return false;
                 }
                 if ((keysDown & HidNpadButton_B) && !g_folder.empty()) {
                     const std::string s = g_folder.substr(0, g_folder.size() - 1);
@@ -952,15 +1058,27 @@ namespace {
                 if (m_scan_pending) {
                     ShowLoadingNotice();
                     if (!m_notice_start) { m_notice_start = now; return; }
-                    // Render the message before using the original, main-thread scan.
-                    if (now - m_notice_start < 150000000ull) return;
-                    if (!g_sd_source) {
-                        if (now - m_last_probe < 250000000ull) return;
-                        m_last_probe = now;
-                        std::vector<CmUsbDevice> devices;
-                        if (R_FAILED(UsbListDevices(devices)) || devices.empty()) return;
+                    if (!g_scan_open) {
+                        if (now - m_notice_start < 150000000ull) return;
+                        Result rc = StartScan(m_force_scan);
+                        if (R_FAILED(rc)) {
+                            g_scan_failed = true; g_scan_error = rc;
+                            g_scan_done.store(true, std::memory_order_release);
+                        }
                     }
-                    ScanGames(m_force_scan);
+                    // Never poll card status on the UI thread while the scan owns
+                    // a slow directory request on cm:usb's control queue.
+                    if (!g_scan_done.load(std::memory_order_acquire)) return;
+                    FinishScan();
+                    if (g_scan_cancel.load() || g_scan_failed) {
+                        g_scanned = true;
+                        if (g_scan_cancel.load()) g_message = "Loading cancelled. Select Rescan to try again.";
+                        else {
+                            char message[96];
+                            std::snprintf(message, sizeof(message), "USB query failed (0x%X). Select Rescan to retry.", g_scan_error);
+                            g_message = message;
+                        }
+                    }
                     m_scan_pending = false;
                     HideLoadingNotice();
                     tsl::swapTo<MainGui>();
@@ -976,7 +1094,7 @@ namespace {
     class UsbCartOverlay : public tsl::Overlay {
         public:
             void initServices() override {}
-            void exitServices() override { HideLoadingNotice(); }
+            void exitServices() override { g_scan_cancel.store(true); FinishScan(); HideLoadingNotice(); }
             void onShow() override {}
             void onHide() override {}
 

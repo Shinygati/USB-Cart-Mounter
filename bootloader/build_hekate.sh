@@ -19,7 +19,7 @@ make -C "$DEP" -j2 MODULEDIRS=
 cp "$DEP/output/hekate.bin" "$HERE/USBCartMounter-hekate-6.5.5.bin"
 cp "$DEP/output/nyx.bin" "$HERE/USBCartMounter-nyx.bin"
 printf '%s\n' 'USB Cart Mounter modifications, 2026-12-01. Based on hekate 6.5.5.' \
-    'Modified: Versions.inc (compatibility revision 4 (ASCII release byte)), loader/link.ld, bootloader/main.c, nyx/nyx_gui/frontend/gui.c, bootloader/hos/hos{,_config}.c, hos.h, pkg2.{c,h}, pkg3.c; added usbcart_compat.inl and usbcart_layout.h.' \
+    'Modified: Versions.inc (compatibility revision 5 (ASCII release byte)), loader/link.ld, bootloader/main.c, nyx/nyx_gui/frontend/gui.c, bootloader/hos/hos{,_config}.c, hos.h, pkg2.{c,h}, pkg3.c; added usbcart_compat.inl and usbcart_layout.h.' \
     'Build with devkitARM and a native C compiler: make MODULEDIRS=' \
     'This archive contains the complete corresponding source for the compatibility payload.' > "$DEP/USB-Cart-Mounter-CHANGES.txt"
 (cd "$DEP" && tar --exclude='*.exe' --exclude='*.o' --exclude='*.d' --exclude='*.bin' \
