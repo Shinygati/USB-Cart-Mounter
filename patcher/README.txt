@@ -32,9 +32,6 @@ https://github.com/CTCaer/hekate/releases
 
 1. Extract the release ZIP to a folder. Keep SD-Files beside the patcher EXE.
 2. Run USBCartMounter-Patcher.exe.
-   Or use the included source PowerShell patcher from the extracted release folder:
-   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Apply-Patch.ps1 -SourceDump "path\to\FS_exfat.kip1" -SdFilesDirectory .\SD-Files
-   This creates a personal ZIP; keep Apply-Patch.ps1, Core.cs and patches/ together.
    It automatically scans beside itself for .kip, .kip1 and .kips files and selects
    a dump only when its contents match the supported FS. Patched/wrong dumps are
    skipped. Rescan checks again after adding a file; Browse is always available.

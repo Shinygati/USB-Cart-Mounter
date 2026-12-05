@@ -56,14 +56,6 @@ $hekateSource = Join-Path $componentRoot ('bootloader\' + $hekateSourceName)
 if (!(Test-Path -LiteralPath $hekateSource)) { throw 'Missing corresponding hekate source archive. Build the compatibility payload before packaging.' }
 Copy-Item -LiteralPath $hekateSource -Destination (Join-Path $stage $hekateSourceName)
 if (!$PackageOnly) { Copy-Item -LiteralPath $hekateSource -Destination (Join-Path $root ('bootloader\' + $hekateSourceName)) -Force }
-$sourcePatchDirectory = Join-Path $stage 'patches'
-New-Item -ItemType Directory -Force $sourcePatchDirectory | Out-Null
-foreach ($name in @('Apply-Patch.ps1','Core.cs')) {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $stage
-}
-foreach ($name in @('release.ucpatch','release.json')) {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('patches\' + $name)) -Destination $sourcePatchDirectory
-}
 $usbLicense = Join-Path $sd 'licenses\libusbhsfs'
 New-Item -ItemType Directory -Force $usbLicense | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'sysmodule\licenses\libusbhsfs-GPL-2.0-or-later.md') -Destination $usbLicense
@@ -88,7 +80,7 @@ if (Test-Path -LiteralPath $existingSd) {
     Move-Item -LiteralPath $resolvedSd -Destination $backupSd
 }
 Copy-Item -LiteralPath $sd -Destination $release -Recurse
-$names = @('USBCartMounter-Patcher.exe','README.txt',$hekateSourceName,'Apply-Patch.ps1','Core.cs','patches')
+$names = @('USBCartMounter-Patcher.exe','README.txt',$hekateSourceName)
 if (!$SkipLinux) { $names += 'USBCartMounter-Patcher-x86_64.AppImage' }
 foreach ($name in $names) { Copy-Item -LiteralPath (Join-Path $stage $name) -Destination $release -Recurse -Force }
 # Package the fresh stage so unrelated files in an existing release directory

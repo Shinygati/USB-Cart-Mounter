@@ -31,8 +31,6 @@ FS either; it builds the patcher applications and the project's SD files.
 
 This release adds FS reconnection after `cm_usb` restarts. Regenerate your personal
 FS KIP with the matching patch and copy the matching Hekate/SD files together.
-The public update also includes a source PowerShell patcher: run
-`./Apply-Patch.ps1 -SourceDump "path/to/FS_exfat.kip1"` from its extracted folder.
 It uses the same validated delta format as the GUI and creates a private personal
 ZIP containing the generated KIP and the bundled SD files. Configuration is stored
 under `sd:/config/usbcart/`; remove old VCM overlays to avoid running an older build.
@@ -213,9 +211,6 @@ outputs are written to:
 release/
   USBCartMounter-Patcher.exe
   USBCartMounter-Patcher-x86_64.AppImage
-  Apply-Patch.ps1
-  Core.cs
-  patches/
   SD-Files/
   README.txt
   USBCartMounter-hekate-6.5.5-source.tar.gz
