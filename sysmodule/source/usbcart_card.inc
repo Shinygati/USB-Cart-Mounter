@@ -370,9 +370,12 @@ static Result usbcartInsertLockedChecked(const char *path) {
     return usbcartInsertLocked(path);
 }
 
+static void usbcartCancelQueuedMount(void);
+
 static void cmdUsbCartInsert(const IpcRequest *req, IpcResponse *resp) {
     char path[CM_PATH_MAX];
     if (!copyPathArg(req, 0, path, sizeof(path))) { resp->rc = CM_RESULT(CmUsbErr_BadArg); return; }
+    usbcartCancelQueuedMount();
     resp->rc = usbcartInsertLockedChecked(path);
     if (R_FAILED(resp->rc)) g_usbcart_status.last_result = resp->rc;
     if (req->num_out_bufs >= 1 && req->out_buf_sizes[0] >= sizeof(UsbCartCardStatus)) usbcartFillStatus((UsbCartCardStatus *)req->out_bufs[0]);
@@ -383,6 +386,7 @@ static void cmdUsbCartInsert(const IpcRequest *req, IpcResponse *resp) {
 
 static void cmdUsbCartEject(IpcResponse *resp) {
     (void)resp;
+    usbcartCancelQueuedMount();
     lockState();
     if (g_usbcart_layout != NULL) {
         usbcartCardDropLocked("Card ejected");

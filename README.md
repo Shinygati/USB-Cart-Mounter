@@ -19,7 +19,7 @@ port and release delta.
 - A USB drive formatted as FAT12/16/32, exFAT, NTFS or EXT2/3/4, or a MicroSD card formatted as FAT32 or exFAT.
 - **Your own original FS dump** matching the supported firmware and exFAT variant (an sd card formatted as fat32 still works).
 - The **USB Cart Mounter FS Patcher** for Windows or Linux to generate your personal `fs.kip`.
-- The console's `prod.keys` (you must dump this file yourself) at `sd:/prod.keys`.
+- The console's `prod.keys` (you must dump this file yourself), preferably at `sd:/switch/prod.keys` so other homebrew can use the same file. `sd:/prod.keys` and `sd:/config/usbcart/prod.keys` are also supported.
 - USB Cart Mounter will not mount any image without a valid key file.
 - `prod.keys` is specific to your console and must not be shared.
 
@@ -106,6 +106,20 @@ Keep your dump, keys, generated KIP and personal SD ZIP private.
 
 ## Features
 
+- USB Cart Mounter Manager opens on **Games**. Select an image from USB or
+  `sd:/games` and press **A** to close Manager and mount it. Wait for the game card
+  icon on HOME; use the overlay's Status entry if mounting reports an error.
+  **L / R** switches between Games, Convert, Updates and DLC. Manager and `cm_usb`
+  must come from the same release for mounting from the NRO.
+- Manager's **Games** and **Convert** tabs reuse the overlay's game list cache.
+  A scan started by either app continues in `cm_usb` after it closes; **Rescan**
+  requests a fresh shared list. Updates and DLC use their own package scan.
+- On **Convert**, press **ZR** to choose **NSP** or **XCI** output. Inputs can be
+  NSP, XCI, NSZ or XCZ; compressed output is not produced. Existing output files
+  are preserved. NSP/NSZ to XCI needs `prod.keys`; NSZ to XCI also uses temporary
+  space for an unpacked NSP. Successful conversion refreshes the shared list and
+  prefers the converted file even when the original is kept. Split originals are
+  kept when converting, regardless of the delete-source setting.
 - Select **Game source** in the overlay to switch between **USB hard drive** and
   **MicroSD (sd:/games)**. The selection is remembered; switching the browser source
   leaves the currently mounted game inserted.
@@ -142,13 +156,18 @@ Keep your dump, keys, generated KIP and personal SD ZIP private.
 - **cm_usb** — the sysmodule that manages the USB drive and constructs the virtual
   card. It is shared with CartMount v1, which continues to function.
 - **Overlay** — the Ultrahand overlay used to browse and mount images.
-- **USB Cart Mounter Manager** — a homebrew application for converting NSZ/XCZ to
-  NSP/XCI and installing updates and DLC.
+- **USB Cart Mounter Manager** — a homebrew application for mounting games,
+  converting NSZ/XCZ to NSP/XCI and installing updates and DLC.
 
 ## Building
 
 The release build runs on **Windows 10/11 x64** and generates both the Windows
 patcher and Linux AppImage, plus the sysmodule, overlay and USB Cart Mounter Manager.
+
+Extract the complete source ZIP before building, or use a Git checkout. Keep
+`patcher/patches/` and `bootloader/compat/` from that same source snapshot; their
+hashes are checked together before compilation. No downloaded submodule folders
+or prebuilt Switch binaries need to be copied into a fresh source tree.
 
 Double-click [Compile-Release-Windows.bat](Compile-Release-Windows.bat) at the
 project root, or run it from PowerShell:
@@ -187,14 +206,19 @@ devkitPro MSYS2/WSL shell from a path without spaces.
 
 The Switch components build in a temporary workspace without spaces, so the repository
 can remain in a folder named `USB Cart Mounter`. Successful component binaries are copied
-back, and release outputs are written to:
+back. Release packaging uses a separate short temporary staging folder, and final
+outputs are written to:
 
 ```text
 release/
   USBCartMounter-Patcher.exe
   USBCartMounter-Patcher-x86_64.AppImage
+  Apply-Patch.ps1
+  Core.cs
+  patches/
   SD-Files/
   README.txt
+  USBCartMounter-hekate-6.5.5-source.tar.gz
   USBCartMounter-Patcher.zip
 ```
 
@@ -211,7 +235,17 @@ Useful launcher options:
 .\Compile-Release-Windows.bat -SkipLinux          # Build the Windows release only
 ```
 
-For direct PowerShell builds after setup:
+Use a full build first after updating the source. `-PackageOnly` requires matching
+compiled components, the bundled Hekate version and its corresponding source archive.
+If your Windows temporary path contains spaces, choose a build workspace without
+spaces explicitly:
+
+```powershell
+.\Compile-Release-Windows.bat -SwitchBuildDirectory C:\USBCartBuild -NoPause
+```
+
+For direct PowerShell builds when the required tools (including `dotnet` for Linux
+packaging) are already on `PATH`:
 
 ```powershell
 .\patcher\Compile-Release.ps1
@@ -246,6 +280,18 @@ delta/checksum manifest. The normal release build does not regenerate this delta
 compile FS. Editing the low-level hook source alone does not change the bundled patch.
 
 ## Keys and console dumps
+
+USB Cart Mounter searches for `prod.keys` in this order:
+
+1. `sd:/prod.keys`
+2. `sd:/switch/prod.keys`
+3. `sd:/config/usbcart/prod.keys`
+
+Only one copy is needed. The first file found is used; an invalid file there is
+reported instead of silently falling back to another copy. If keeping the file
+in `sd:/switch/`, remove any obsolete copy from the SD root. Missing or invalid
+keys are checked again on each mount attempt, so adding or replacing the file
+does not require a reboot.
 
 `prod.keys` is console-specific, and FS dumps contain Nintendo code. Keep both on your
 own machine. Original dumps, generated `.kip` / `.kip1` / `.kips` files, firmware `.bin`

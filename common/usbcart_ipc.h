@@ -27,11 +27,13 @@ typedef enum {
     UsbCartCmd_Eject         = 18,  /*                                                                 */
     UsbCartCmd_GetCardInfo   = 19,  /* out buffer UsbCartCardInfo                         (FS hook)        */
     UsbCartCmd_ReadCard      = 20,  /* in u64 offset, in u32 generation, out buffer   (FS hook)        */
-    UsbCartCmd_StartGameScan = 21,  /* in u32 sd_source; joins an existing scan of the same source     */
+    UsbCartCmd_StartGameScan = 21,  /* in u32 flags: bit 0 SD, bit 1 force; joins an existing scan      */
     UsbCartCmd_GetGameScan   = 22,  /* out UsbCartGameScanStatus; no drive I/O                          */
+    UsbCartCmd_QueueInsert   = 23,  /* in image path; insert only after this client session closes     */
 } UsbCartCmd;
 
 enum { UsbCartScan_Idle, UsbCartScan_Running, UsbCartScan_Complete, UsbCartScan_Failed };
+enum { UsbCartScan_SourceSd = 1u, UsbCartScan_Force = 2u };
 typedef struct {
     u32 version;
     u32 state;

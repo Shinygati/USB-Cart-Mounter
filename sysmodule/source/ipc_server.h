@@ -8,6 +8,7 @@
 
 typedef struct {
     u32 cmd_id;
+    Handle session;           /* server-side session that received this request */
     const void *data;           /* raw input data (after CMIF header) */
     size_t data_size;
     /* map-alias buffers */
@@ -32,6 +33,7 @@ typedef struct {
     Handle sessions[IPC_MAX_SESSIONS];
     u32 num_sessions;
     IpcHandlerFn handler;
+    void (*session_closed)(void *user, Handle session);
     void *user;
     SmServiceName name;
 } IpcServer;

@@ -5,6 +5,7 @@ static Mutex g_game_scan_lock;
 static Thread g_game_scan_thread;
 static bool g_game_scan_thread_open;
 static u32 g_game_scan_epoch;
+static bool g_game_scan_restart;
 static UsbCartGameScanStatus g_game_scan = { .version = 1 };
 
 static UsbCartGameScanStatus usbcartGameScanStatus(void) {
@@ -89,6 +90,7 @@ static int usbcartScanWalk(UsbCartScanWork *work, const char *folder, u32 depth)
 }
 
 static void usbcartGameScanWorker(void *arg) {
+  for (;;) {
     const bool sd_source = (uintptr_t)arg != 0;
     const char *cache = sd_source ? "sdmc:/config/usbcart/sd_games_cache.txt" : USBCART_GAMES_CACHE_PATH;
     const char *temp = sd_source ? "sdmc:/config/usbcart/sd_games_cache.txt.scan" : USBCART_GAMES_CACHE_PATH ".scan";
@@ -139,28 +141,53 @@ done:
     if (work && work->cache) fclose(work->cache);
     if (R_FAILED(rc)) remove(temp);
     mutexLock(&g_game_scan_lock);
+    const bool restart = g_game_scan_restart;
+    g_game_scan_restart = false;
     g_game_scan.files = work ? work->files : 0;
     g_game_scan.result = rc;
-    g_game_scan.state = R_SUCCEEDED(rc) ? UsbCartScan_Complete : UsbCartScan_Failed;
+    g_game_scan.state = restart ? UsbCartScan_Running : R_SUCCEEDED(rc) ? UsbCartScan_Complete : UsbCartScan_Failed;
     mutexUnlock(&g_game_scan_lock);
     logLine("game scan: %s, %u image(s), result 0x%x", sd_source ? "MicroSD" : "USB", work ? work->files : 0, rc);
     free(work);
+    if (!restart) break;
+  }
 }
 
 static void cmdStartGameScan(const IpcRequest *req, IpcResponse *resp) {
-    u32 sd_source;
-    if (req->data_size < sizeof(sd_source)) { resp->rc = CM_RESULT(CmUsbErr_BadArg); return; }
-    memcpy(&sd_source, req->data, sizeof(sd_source));
-    if (sd_source > 1) { resp->rc = CM_RESULT(CmUsbErr_BadArg); return; }
-    const UsbCartGameScanStatus status = usbcartGameScanStatus();
-    if (status.state == UsbCartScan_Running) {
-        if (status.sd_source != sd_source) resp->rc = CM_RESULT(CmUsbErr_FsFailed);
+    u32 flags;
+    if (req->data_size < sizeof(flags)) { resp->rc = CM_RESULT(CmUsbErr_BadArg); return; }
+    memcpy(&flags, req->data, sizeof(flags));
+    if (flags & ~(UsbCartScan_SourceSd | UsbCartScan_Force)) { resp->rc = CM_RESULT(CmUsbErr_BadArg); return; }
+    const u32 sd_source = (flags & UsbCartScan_SourceSd) != 0;
+    mutexLock(&g_game_scan_lock);
+    if (g_game_scan.state == UsbCartScan_Running) {
+        if (g_game_scan.sd_source != sd_source) resp->rc = CM_RESULT(CmUsbErr_FsFailed);
+        else if (flags & UsbCartScan_Force) g_game_scan_restart = true;
+        mutexUnlock(&g_game_scan_lock);
         return;
     }
+    mutexUnlock(&g_game_scan_lock);
     if (g_game_scan_thread_open) {
         threadWaitForExit(&g_game_scan_thread);
         threadClose(&g_game_scan_thread);
         g_game_scan_thread_open = false;
+    }
+    if (!(flags & UsbCartScan_Force)) {
+        const char *path = sd_source ? "sdmc:/config/usbcart/sd_games_cache.txt" : USBCART_GAMES_CACHE_PATH;
+        FILE *cache = fopen(path, "r");
+        if (cache) {
+            char header[96];
+            unsigned mounted, unsupported;
+            const bool valid = fgets(header, sizeof(header), cache) &&
+                sscanf(header, "USBCART-GAMES 3 mounted=%u unsupported=%u", &mounted, &unsupported) == 2;
+            fclose(cache);
+            if (valid) {
+                mutexLock(&g_game_scan_lock);
+                g_game_scan = (UsbCartGameScanStatus){ .version = 1, .state = UsbCartScan_Complete, .sd_source = sd_source };
+                mutexUnlock(&g_game_scan_lock);
+                return;
+            }
+        }
     }
     mutexLock(&g_game_scan_lock);
     g_game_scan = (UsbCartGameScanStatus){ .version = 1, .state = UsbCartScan_Running, .sd_source = sd_source };

@@ -1,5 +1,5 @@
 /*
- * USB Cart Mounter Manager — converts NSZ -> NSP and XCZ -> XCI on the USB drive, in place, and
+ * USB Cart Mounter Manager — mounts games after closing, converts NSZ -> NSP and XCZ -> XCI, and
  * installs update/DLC NSP/NSZ packages from the drive to the microSD card or system memory
  * (the output is written next to the original), through the cm_usb sysmodule.
  *
@@ -18,6 +18,10 @@
 #include <sys/stat.h>
 
 #include "usbcart_ipc.h"   /* includes cartmount_ipc.h (shared cm:usb commands) */
+#include "usbcart_image_path.h"
+#include "usbcart_game_cache.hpp"
+#include "usbcart_build.h"
+#include "usbcart_ncakey.h"
 #include "ui.hpp"
 
 namespace {
@@ -536,6 +540,88 @@ namespace {
         return WritePartition(img, p.files, false, w, &size, nullptr);
     }
 
+    Result ConvertCardToNsp(Image &img, Writer &w) {
+        u8 header[0x200];
+        u64 base = 0;
+        Result rc = img.Read(0, header, sizeof(header));
+        if (R_FAILED(rc)) return rc;
+        if (*(u32 *)(header + 0x100) != HeadMagic) {
+            base = 0x1000;
+            rc = img.Read(base, header, sizeof(header));
+            if (R_FAILED(rc)) return rc;
+            if (*(u32 *)(header + 0x100) != HeadMagic) return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+        }
+        const u64 root_offset = base + *(u64 *)(header + 0x130);
+        if (root_offset >= img.size) return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+        Partition root;
+        rc = ReadPartition(img, root_offset, img.size - root_offset, root);
+        if (R_FAILED(rc)) return rc;
+        for (const auto &entry : root.files) {
+            if (entry.name != "secure") continue;
+            Partition secure;
+            rc = ReadPartition(img, entry.offset, entry.size, secure);
+            if (R_FAILED(rc)) return rc;
+            g_total = 0;
+            for (const auto &file : secure.files) g_total += file.size;
+            u64 size = 0;
+            return WritePartition(img, secure.files, false, w, &size, nullptr);
+        }
+        SetError("The card has no secure partition");
+        return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+    }
+
+    int ReadLayoutImage(void *user, uint64_t offset, void *data, size_t size) {
+        return R_FAILED(static_cast<Image *>(user)->Read(offset, data, size)) ? -1 : 0;
+    }
+
+    Result ConvertNspToXci(Image &img, Writer &w) {
+        UsbCartKeys keys{};
+        bool loaded = false;
+        for (const char *path : {"sdmc:/prod.keys", "sdmc:/switch/prod.keys", "sdmc:/config/usbcart/prod.keys"}) {
+            FILE *file = fopen(path, "rb");
+            if (!file) continue;
+            std::vector<char> text(256 * 1024);
+            const size_t size = fread(text.data(), 1, text.size(), file);
+            const bool valid_read = !ferror(file) && size < text.size();
+            fclose(file);
+            loaded = valid_read && usbcart_keys_parse(&keys, text.data(), size) == USBCART_KEYS_OK;
+            std::fill(text.begin(), text.end(), 0);
+            break;
+        }
+        if (!loaded) {
+            SetError("NSP to XCI requires a valid prod.keys on the SD card");
+            return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+        }
+        UsbCartSource source{ReadLayoutImage, &img, img.size};
+        UsbCartBuffer layout{};
+        char error[256] = {};
+        usbcart_set_nca_fixer(usbcart_nca_fix, &keys);
+        const int result = usbcart_build_nsp_layout(&source, "/conversion.nsp", &layout, error, sizeof(error));
+        usbcart_set_nca_fixer(nullptr, nullptr);
+        const bool missing_ticket = keys.skipped_no_ticket || keys.skipped_personalized;
+        memset(&keys, 0, sizeof(keys));
+        if (result || missing_ticket) {
+            usbcart_buffer_free(&layout);
+            SetError(missing_ticket ? "A matching common ticket is required to export this NSP as XCI" : error);
+            return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+        }
+        g_total = reinterpret_cast<const UsbCartLayoutHeader *>(layout.data)->virtual_size;
+        std::vector<u8> buffer(0x400000);
+        Result rc = 0;
+        for (u64 offset = 0; offset < g_total && R_SUCCEEDED(rc);) {
+            if (g_cancel) { rc = ResultCancelled; break; }
+            const size_t size = std::min<u64>(buffer.size(), g_total - offset);
+            if (usbcart_layout_read(layout.data, &source, offset, buffer.data(), size)) {
+                SetError("Could not read rebuilt XCI data"); rc = MAKERESULT(Module_Libnx, LibnxError_IoError); break;
+            }
+            rc = w.Write(buffer.data(), size);
+            offset += size;
+            Progress(offset);
+        }
+        usbcart_buffer_free(&layout);
+        return rc;
+    }
+
     u8 RomSizeCode(u64 size) {
         if (size <= (1ull << 30)) return 0xFA;
         if (size <= (2ull << 30)) return 0xF8;
@@ -637,33 +723,68 @@ namespace {
 
     struct Item { std::string path; u64 size; };
 
+    /* Both frontends consume cm_usb's published caches. This waiter only polls
+     * status and SD cache files; closing Manager leaves the scan running. */
+    struct SharedGameList {
+        std::vector<usbcart_cache::Entry> entries[2];
+        bool pending[2] = {true, true}, force[2] = {}, requested[2] = {}, failed[2] = {};
+        u64 last_poll = 0;
+        bool dirty = true;
+        void Refresh(unsigned source, bool fresh) {
+            pending[source] = true; force[source] = fresh; requested[source] = failed[source] = false;
+            entries[source].clear(); dirty = true; last_poll = 0;
+        }
+        bool Loading() const { return pending[0] || pending[1]; }
+        bool Poll() {
+            const u64 now = armTicksToNs(armGetSystemTick());
+            if (last_poll && now - last_poll < 250000000) return false;
+            last_poll = now;
+            UsbCartGameScanStatus status{};
+            const Result state_rc = serviceDispatchOut(&g_usb, UsbCartCmd_GetGameScan, status);
+            if (R_FAILED(state_rc) || status.version != 1) {
+                pending[0] = pending[1] = false; failed[0] = failed[1] = true;
+                return false;
+            }
+            for (unsigned source = 0; source < 2; source++) {
+                if (status.sd_source == source && status.state == UsbCartScan_Running) continue;
+                if (requested[source] && status.sd_source == source && status.state == UsbCartScan_Failed) {
+                    pending[source] = requested[source] = false; failed[source] = true;
+                }
+                if (force[source]) continue;
+                std::vector<usbcart_cache::Entry> loaded;
+                bool mounted = false, unsupported = false;
+                if (usbcart_cache::Load(source != 0, loaded, mounted, unsupported, false)) {
+                    bool changed = loaded.size() != entries[source].size();
+                    for (size_t i = 0; !changed && i < loaded.size(); i++)
+                        changed = loaded[i].path != entries[source][i].path || loaded[i].size != entries[source][i].size;
+                    if (changed) { entries[source].swap(loaded); dirty = true; }
+                    pending[source] = requested[source] = failed[source] = false;
+                } else {
+                    if (!entries[source].empty()) { entries[source].clear(); dirty = true; }
+                    if (!failed[source]) pending[source] = true;
+                    if (requested[source] && status.sd_source == source && status.state == UsbCartScan_Complete)
+                        force[source] = true; /* malformed/missing publication: rebuild it */
+                }
+            }
+            // Join an existing job first. Otherwise scan SD before waiting for a USB drive.
+            const unsigned first = status.state == UsbCartScan_Running ? status.sd_source : 1u;
+            for (unsigned turn = 0; turn < 2; turn++) {
+                const unsigned source = turn ? 1u - first : first;
+                if (!pending[source] || requested[source]) continue;
+                const u32 flags = (source ? UsbCartScan_SourceSd : 0u) | (force[source] ? UsbCartScan_Force : 0u);
+                if (R_SUCCEEDED(serviceDispatchIn(&g_usb, UsbCartCmd_StartGameScan, flags))) {
+                    requested[source] = true; force[source] = false;
+                }
+                break;
+            }
+            const bool changed = dirty; dirty = false;
+            return changed;
+        }
+    };
+
     std::vector<u64> TitleIdsIn(const std::string &file);
     u64 TitleIdFromTicket(const std::string &path);
     bool ContainsNoCase(const std::string &hay, const char *needle);
-
-    /* Base games only: an .nsz whose title id is an update (…800) or DLC is left to the Updates / DLC tabs. */
-    bool IsBaseGameFile(const std::string &path, const std::string &file) {
-        if (EndsWith(file, ".xcz")) return true;
-        for (const u64 id : TitleIdsIn(file)) return (id & 0xFFF) == 0;
-        if (ContainsNoCase(file, "[upd]") || ContainsNoCase(file, "[dlc]")) return false;
-        const u64 id = TitleIdFromTicket(path);
-        return id == 0 || (id & 0xFFF) == 0;
-    }
-
-    void Scan(const std::string &dir, int depth, std::vector<Item> &out) {
-        if (depth > 8) return;
-        std::vector<CmDirEntry> entries;
-        if (R_FAILED(UsbReadDirectory(dir, entries))) return;
-        for (const auto &e : entries) {
-            if (e.name[0] == '.') continue;
-            std::string full = dir + (dir.back() == '/' ? "" : "/") + e.name;
-            if (e.is_dir) {
-                if (strcasecmp(e.name, "System Volume Information") != 0 && strcasecmp(e.name, "cartmount_cache") != 0) Scan(full, depth + 1, out);
-            } else if ((EndsWith(full, ".nsz") || EndsWith(full, ".xcz")) && IsBaseGameFile(full, e.name)) {
-                out.push_back(Item{ full, e.size });
-            }
-        }
-    }
 
     std::string BaseName(const std::string &p) {
         const auto pos = p.find_last_of('/');
@@ -699,9 +820,13 @@ namespace {
         return b;
     }
 
+    bool g_output_xci = false;
     std::string OutputPath(const Item &it) {
-        const bool xcz = EndsWith(it.path, ".xcz");
-        return it.path.substr(0, it.path.size() - 4) + (xcz ? ".xci" : ".nsp");
+        UsbCartImageName image{};
+        if (!usbcartImageName(it.path.c_str(), &image)) return "";
+        const auto slash = it.path.find_last_of('/');
+        const std::string name(image.image_name);
+        return it.path.substr(0, slash + 1) + name.substr(0, name.size() - 4) + (g_output_xci ? ".xci" : ".nsp");
     }
 
     struct InstallItem { std::string path; u64 size; u64 tid; bool is_update; u32 version; };
@@ -784,7 +909,7 @@ namespace {
     /* ------------------------------------------------------------------ */
 
     std::string g_drive_label = "No USB drive";
-    int g_tab = 0; /* 0 = Convert, 1 = Updates, 2 = DLC */
+    int g_tab = 3; /* 0 = Convert, 1 = Updates, 2 = DLC, 3 = Games */
     PadState g_pad;
 
     // Directional input with hold-to-repeat: -1 up, +1 down, 0 none. Fires once on
@@ -814,7 +939,7 @@ namespace {
         ui::FillRect(44, 36, 6, 2, ui::Accent);
         ui::FillRect(44, 40, 6, 2, ui::Accent);
         ui::DrawText(76, 16, "USB Cart Mounter Manager", 28, ui::Text);
-        ui::DrawText(77, 50, g_tab == 0 ? "USB drive  /  Compressed games" : g_tab == 1 ? "USB drive  /  Updates" : "USB drive  /  DLC", 15, ui::TextDim);
+        ui::DrawText(77, 50, g_tab == 3 ? "USB / MicroSD  /  Mount games" : g_tab == 0 ? "USB drive  /  Convert NSP / XCI" : g_tab == 1 ? "USB drive  /  Updates" : "USB drive  /  DLC", 15, ui::TextDim);
 
         const std::string pill = g_drive_label;
         const int pw = ui::TextWidth(pill, 15) + 36;
@@ -869,9 +994,22 @@ namespace {
     struct JobResult { std::string name; bool ok; std::string detail; };
 
     Result Convert(const Item &it, bool delete_original, std::string *detail) {
-        const bool xcz = EndsWith(it.path, ".xcz");
+        UsbCartImageName input{};
+        if (!usbcartImageName(it.path.c_str(), &input)) return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+        const bool card = !strcmp(input.extension, ".xci") || !strcmp(input.extension, ".xcz");
         const std::string out = OutputPath(it);
+        if (out == it.path) { *detail = "Already in the selected format; choose the other output with ZR"; return MAKERESULT(Module_Libnx, LibnxError_BadInput); }
         const std::string part = out + ".part";
+        std::vector<CmDirEntry> siblings;
+        const std::string parent = out.substr(0, out.find_last_of('/'));
+        Result list_rc = UsbReadDirectory(parent, siblings);
+        if (R_FAILED(list_rc)) { *detail = "Cannot check the output directory"; return list_rc; }
+        bool source_directory = false;
+        for (const auto &entry : siblings)
+            if (entry.is_dir && !strcasecmp(entry.name, BaseName(it.path).c_str())) source_directory = true;
+        for (const auto &entry : siblings) if (!strcasecmp(entry.name, BaseName(out).c_str())) {
+            *detail = "Output already exists; it was left unchanged"; return MAKERESULT(Module_Libnx, LibnxError_BadInput);
+        }
         g_job_title = DisplayName(BaseName(it.path));
         g_job_output = BaseName(out);
         g_job_verb = "Converting";
@@ -882,16 +1020,39 @@ namespace {
         Image img;
         Result rc = img.Open(it.path);
         if (R_FAILED(rc)) { char b[64]; snprintf(b, sizeof(b), "Cannot open source (0x%x)", rc); *detail = b; return rc; }
+        std::string intermediate;
+        if (g_output_xci && !strcmp(input.extension, ".nsz")) {
+            const std::string folder = parent + "/cartmount_cache";
+            rc = serviceDispatch(&g_usb, CmUsbCmd_MakeDirectory,
+                .buffer_attrs = { SfBufferAttr_HipcMapAlias | SfBufferAttr_In }, .buffers = { {folder.c_str(), folder.size() + 1} });
+            char name[64]; snprintf(name, sizeof(name), "/convert-%016lx.nsp", armGetSystemTick());
+            intermediate = folder + name;
+            if (R_SUCCEEDED(rc)) rc = UsbAuxOpen(intermediate, CmAuxMode_Write);
+            if (R_SUCCEEDED(rc)) {
+                g_job_line = "Unpacking NSZ before rebuilding XCI";
+                Writer temporary;
+                g_done_base = 0; g_last_ms = 0;
+                rc = ConvertNsz(img, temporary);
+                if (R_SUCCEEDED(rc)) rc = temporary.Flush();
+                UsbAuxClose();
+            }
+            img.Close();
+            if (R_SUCCEEDED(rc)) rc = img.Open(intermediate);
+            if (R_FAILED(rc)) { UsbDeleteFile(intermediate); *detail = g_cancel ? "Cancelled" : "Could not unpack the temporary NSP: " + g_error; return rc; }
+            g_job_line = "Rebuilding XCI";
+        }
         rc = UsbAuxOpen(part, CmAuxMode_Write);
-        if (R_FAILED(rc)) { char b[64]; snprintf(b, sizeof(b), "Cannot create output (0x%x)", rc); *detail = b; return rc; }
+        if (R_FAILED(rc)) { img.Close(); if (!intermediate.empty()) UsbDeleteFile(intermediate); char b[64]; snprintf(b, sizeof(b), "Cannot create output (0x%x)", rc); *detail = b; return rc; }
 
         g_done_base = 0; g_last_ms = 0;
         Writer w;
-        rc = xcz ? ConvertXcz(img, w) : ConvertNsz(img, w);
+        rc = g_output_xci ? (card ? ConvertXcz(img, w) : ConvertNspToXci(img, w))
+                          : (card ? ConvertCardToNsp(img, w) : ConvertNsz(img, w));
         if (R_SUCCEEDED(rc) && g_cancel) rc = ResultCancelled;
         if (R_SUCCEEDED(rc)) rc = w.Flush();
         UsbAuxClose();
         img.Close();
+        if (!intermediate.empty()) UsbDeleteFile(intermediate);
         if (R_FAILED(rc)) {
             UsbDeleteFile(part);
             if (rc == ResultCancelled) { *detail = "Cancelled"; return rc; }
@@ -902,7 +1063,10 @@ namespace {
         rc = UsbRename(part, out);
         if (R_FAILED(rc)) { char b[64]; snprintf(b, sizeof(b), "Rename failed (0x%x)", rc); *detail = b; return rc; }
         *detail = "Saved " + BaseName(out) + " (" + GiB(w.pos) + ")";
+        mkdir("sdmc:/config", 0777); mkdir("sdmc:/config/usbcart", 0777);
+        if (!usbcart_cache::RecordConverted(out)) *detail += "; could not save the preferred output";
         if (delete_original) {
+            if (input.split || source_directory) { *detail += ", split originals kept"; return 0; }
             rc = UsbDeleteFile(it.path);
             if (R_SUCCEEDED(rc)) {
                 *detail += ", original deleted";
@@ -1570,33 +1734,49 @@ int main(int argc, char **argv) {
 
     g_ncm_ok = R_SUCCEEDED(ncmInitialize());
 
-    std::vector<Item> items;
+    std::vector<Item> items, games;
     std::vector<bool> marked;
     std::vector<InstallItem> pkg_lists[2];   /* [0] updates, [1] DLC */
     std::vector<bool> pmark_lists[2];
+    SharedGameList shared_list;
+    auto rebuild_games = [&]() {
+        games.clear(); items.clear();
+        for (unsigned source = 0; source < 2; source++) {
+            auto preferred = shared_list.entries[source];
+            usbcart_cache::PreferConverted(preferred);
+            for (const auto &entry : preferred) games.push_back(Item{entry.path, entry.size});
+            for (const auto &entry : shared_list.entries[source]) {
+                if (!source) items.push_back(Item{entry.path, entry.size});
+            }
+        }
+        auto sorted = [](const Item &a, const Item &b) { return strcasecmp(DisplayName(BaseName(a.path)).c_str(), DisplayName(BaseName(b.path)).c_str()) < 0; };
+        std::sort(games.begin(), games.end(), sorted);
+        std::sort(items.begin(), items.end(), sorted);
+        marked.assign(items.size(), false);
+    };
+    bool utility_scanned = false;
     auto rescan = [&]() {
-        items.clear();
         std::vector<InstallItem> pkgs;
         std::vector<CmUsbDevice> devs;
         g_drive_label = "No USB drive";
         if (R_SUCCEEDED(UsbListDevices(devs))) {
             for (const auto &d : devs) {
-                Scan(std::string(d.name) + "/", 0, items);
-                ScanInstall(std::string(d.name) + "/", 0, pkgs);
+                if (g_tab == 1 || g_tab == 2) {
+                    ScanInstall(std::string(d.name) + "/", 0, pkgs);
+                }
             }
             if (!devs.empty()) g_drive_label = std::string(devs[0].name) + "  /  " + GiB(devs[0].capacity);
         }
-        std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) { return strcasecmp(DisplayName(BaseName(a.path)).c_str(), DisplayName(BaseName(b.path)).c_str()) < 0; });
         std::sort(pkgs.begin(), pkgs.end(), [](const InstallItem &a, const InstallItem &b) {
             const int c = strcasecmp(DisplayName(BaseName(a.path)).c_str(), DisplayName(BaseName(b.path)).c_str());
             if (c != 0) return c < 0;
             if (a.tid != b.tid) return a.tid < b.tid;
             return a.version > b.version;
         });
-        marked.assign(items.size(), false);
         for (int i = 0; i < 2; i++) pkg_lists[i].clear();
         for (const auto &p : pkgs) pkg_lists[p.is_update ? 0 : 1].push_back(p);
         for (int i = 0; i < 2; i++) pmark_lists[i].assign(pkg_lists[i].size(), false);
+        utility_scanned = g_tab == 1 || g_tab == 2;
     };
 
     /* Clear read-only / hidden / system flags on the whole drive, so originals can always be deleted. */
@@ -1611,7 +1791,6 @@ int main(int argc, char **argv) {
             for (const auto &d : devs) { u32 n = 0; UsbClearReadOnly(std::string(d.name) + "/", &n); }
         }
     };
-    fix_read_only();
     rescan();
 
     bool to_nand = false;
@@ -1620,9 +1799,10 @@ int main(int argc, char **argv) {
         if (f) { to_nand = true; fclose(f); }
     }
 
-    size_t sel[3] = { 0, 0, 0 }, top[3] = { 0, 0, 0 };
+    size_t sel[4] = {}, top[4] = {};
     bool del = false;
     constexpr size_t Visible = 8;
+    std::string convert_request;
 
     /* Convert request from the USB Cart Mounter overlay (a game it could not unpack): open on Convert with it marked. */
     if (FILE *f = fopen("sdmc:/config/usbcart/convert_request.txt", "rb")) {
@@ -1632,6 +1812,8 @@ int main(int argc, char **argv) {
         remove("sdmc:/config/usbcart/convert_request.txt");
         std::string want(req, n);
         while (!want.empty() && (want.back() == '\n' || want.back() == '\r' || want.back() == ' ')) want.pop_back();
+        convert_request = want;
+        if (!IsCardMounted()) { g_tab = 0; rescan(); }
         for (size_t i = 0; i < items.size(); i++) {
             if (items[i].path != want) continue;
             g_tab = 0;
@@ -1643,15 +1825,33 @@ int main(int argc, char **argv) {
     }
 
     while (appletMainLoop()) {
+        if (shared_list.Poll()) rebuild_games();
+        if (!convert_request.empty()) {
+            for (size_t i = 0; i < items.size(); i++) if (items[i].path == convert_request) {
+                g_tab = 0; marked[i] = true; sel[0] = i; top[0] = i >= Visible ? i - Visible + 1 : 0;
+                UsbCartImageName image{}; usbcartImageName(convert_request.c_str(), &image);
+                g_output_xci = !strcmp(image.extension, ".xcz");
+                convert_request.clear(); break;
+            }
+        }
         padUpdate(&g_pad);
         const u64 k = padGetButtonsDown(&g_pad);
         if (k & HidNpadButton_Plus) break;
-        if (k & HidNpadButton_L) g_tab = (g_tab + 2) % 3;
-        if (k & HidNpadButton_R) g_tab = (g_tab + 1) % 3;
+        if (k & HidNpadButton_L) g_tab = (g_tab + 3) % 4;
+        if (k & HidNpadButton_R) g_tab = (g_tab + 1) % 4;
+        if ((g_tab == 1 || g_tab == 2) && !utility_scanned) {
+            if (IsCardMounted()) {
+                Message("Virtual game card is mounted", "Eject it in the overlay before scanning conversion or update/DLC files.", ui::Warn);
+                g_tab = 3;
+            } else {
+                fix_read_only();
+                rescan();
+            }
+        }
         auto &pkgs = pkg_lists[g_tab == 2 ? 1 : 0];
         auto &pmarked = pmark_lists[g_tab == 2 ? 1 : 0];
 
-        const size_t count = g_tab == 0 ? items.size() : pkgs.size();
+        const size_t count = g_tab == 3 ? games.size() : g_tab == 0 ? items.size() : pkgs.size();
         std::vector<bool> &mk = g_tab == 0 ? marked : pmarked;
         size_t &s = sel[g_tab], &t = top[g_tab];
         if (s >= count) s = count ? count - 1 : 0;
@@ -1659,15 +1859,15 @@ int main(int argc, char **argv) {
             const int nav = HoldNav();
             if (nav > 0) s = (s + 1) % count;
             if (nav < 0) s = (s + count - 1) % count;
-            if (k & HidNpadButton_X) mk[s] = !mk[s];
-            if (k & HidNpadButton_ZL) {
+            if (g_tab != 3 && (k & HidNpadButton_X)) mk[s] = !mk[s];
+            if (g_tab != 3 && (k & HidNpadButton_ZL)) {
                 bool all = true;
                 for (bool m : mk) all = all && m;
                 mk.assign(count, !all);
             }
         }
 
-        if (k & HidNpadButton_Y) {
+        if (g_tab != 3 && (k & HidNpadButton_Y)) {
             if (g_tab == 0) {
                 del = !del;
             } else {
@@ -1678,11 +1878,20 @@ int main(int argc, char **argv) {
                 else remove("sdmc:/config/usbcart/install_to_nand");
             }
         }
-        if (k & HidNpadButton_Minus) { fix_read_only(); rescan(); for (int i = 0; i < 3; i++) sel[i] = top[i] = 0; continue; }
+        if (g_tab == 0 && (k & HidNpadButton_ZR)) g_output_xci = !g_output_xci;
+        if (k & HidNpadButton_Minus) {
+            if (g_tab == 0 || g_tab == 3) {
+                shared_list.Refresh(0, true); shared_list.Refresh(1, true); rebuild_games();
+            } else {
+                if (IsCardMounted()) { Message("Virtual game card is mounted", "Eject it in the overlay before rescanning these files.", ui::Warn); continue; }
+                fix_read_only();
+            }
+            rescan(); for (int i = 0; i < 4; i++) sel[i] = top[i] = 0; continue;
+        }
         if (s < t) t = s;
         if (s >= t + Visible) t = s - Visible + 1;
 
-        if ((k & HidNpadButton_StickR) && g_tab != 0 && count) {
+        if ((k & HidNpadButton_StickR) && (g_tab == 1 || g_tab == 2) && count) {
             const InstallItem &pk = pkgs[s];
             if (pk.tid == 0) {
                 Message("No title id", "This file name has no [title id], so the game cannot be looked up.", ui::Warn);
@@ -1699,10 +1908,21 @@ int main(int argc, char **argv) {
         }
 
         size_t nmarked = 0;
-        for (bool m : mk) nmarked += m;
+        if (g_tab != 3) for (bool m : mk) nmarked += m;
 
-        const bool force_job = (k & HidNpadButton_ZR) && g_tab != 0;
-        if (((k & HidNpadButton_A) || force_job) && count) {
+        if (g_tab == 3 && (k & HidNpadButton_A) && count) {
+            const std::string &path = games[s].path;
+            const Result rc = serviceDispatch(&g_usb, UsbCartCmd_QueueInsert,
+                .buffer_attrs = { SfBufferAttr_HipcMapAlias | SfBufferAttr_In },
+                .buffers = { { path.c_str(), path.size() + 1 } });
+            if (R_SUCCEEDED(rc)) break; /* close the UI, then release the session to mount */
+            char error[160];
+            snprintf(error, sizeof(error), "Could not queue the mount (0x%x).\nUse the matching cm_usb sysmodule and boot through USB Cart Mounter.", rc);
+            Message("Could not mount game", error, ui::Warn);
+        }
+
+        const bool force_job = (k & HidNpadButton_ZR) && (g_tab == 1 || g_tab == 2);
+        if (g_tab != 3 && ((k & HidNpadButton_A) || force_job) && count) {
             if (IsCardMounted()) {
                 Message("Virtual game card is mounted", "Eject it in the USB Cart Mounter overlay first.\nThe converter reads the drive through the same slot.", ui::Warn);
             } else {
@@ -1730,7 +1950,11 @@ int main(int argc, char **argv) {
                 }
                 g_cancel = false;
                 /* The overlay's cached game list is now out of date. */
-                if (g_tab == 0) { remove("sdmc:/config/cartmount/games_cache.txt"); remove("sdmc:/config/usbcart/games_cache.txt"); }
+                if (g_tab == 0) {
+                    bool changed = false;
+                    for (const auto &result : results) changed |= result.ok;
+                    if (changed) { shared_list.Refresh(0, true); shared_list.Poll(); rebuild_games(); }
+                }
                 Results(results);
                 if (g_tab == 0) { rescan(); sel[0] = top[0] = 0; }
                 else pmarked.assign(pkgs.size(), false);
@@ -1748,9 +1972,9 @@ int main(int argc, char **argv) {
             char n1[32], n2[32];
             snprintf(n1, sizeof(n1), "Updates (%zu)", pkg_lists[0].size());
             snprintf(n2, sizeof(n2), "DLC (%zu)", pkg_lists[1].size());
-            const char *names[3] = { "Convert", n1, n2 };
+            const char *names[4] = { "Convert", n1, n2, "Games" };
             int x = 30;
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < 4; i++) {
                 const int w = ui::TextWidth(names[i], 16) + 32;
                 ui::RoundRect(x, 88, w, 30, 10, i == g_tab ? ui::Accent : ui::Card);
                 ui::DrawText(x + 16, 93, names[i], 16, i == g_tab ? ui::BgTop : ui::TextDim);
@@ -1762,17 +1986,20 @@ int main(int argc, char **argv) {
         char label[96];
         if (count == 0) {
             ui::RoundRectOutlined(30, 130, 420, 64, 12, ui::Card, ui::PanelEdge);
-            ui::DrawText(46, 141, g_tab == 0 ? "Nothing to convert" : "Nothing to install", 18, ui::Text);
-            ui::DrawText(46, 165, g_tab == 0 ? "No .nsz or .xcz files on the drive" : g_tab == 1 ? "No update .nsp or .nsz files" : "No DLC .nsp or .nsz files", 14, ui::TextDim);
+            ui::DrawText(46, 141, (g_tab == 3 || g_tab == 0) && shared_list.Loading() ? "Loading game list..." : g_tab == 3 ? "No games found" : g_tab == 0 ? "Nothing to convert" : "Nothing to install", 18, ui::Text);
+            ui::DrawText(46, 165, g_tab == 3 ? "USB drive or sd:/games" : g_tab == 0 ? "NSP / XCI / NSZ / XCZ inputs" : g_tab == 1 ? "No update .nsp or .nsz files" : "No DLC .nsp or .nsz files", 14, ui::TextDim);
         }
         for (size_t i = t; i < count && i < t + Visible; i++) {
             const int y = 130 + (int)(i - t) * 64;
             const bool sl = i == s;
             ui::RoundRectOutlined(30, y, 420, 56, 12, sl ? ui::CardSel : ui::Card, sl ? ui::Accent : ui::PanelEdge);
             std::string name, sub;
-            if (g_tab == 0) {
-                name = DisplayName(BaseName(items[i].path));
-                sub = std::string(EndsWith(items[i].path, ".xcz") ? "XCZ" : "NSZ") + "  /  " + GiB(items[i].size);
+            if (g_tab == 0 || g_tab == 3) {
+                const Item &it = g_tab == 3 ? games[i] : items[i];
+                name = DisplayName(BaseName(it.path));
+                UsbCartImageName image{};
+                usbcartImageName(it.path.c_str(), &image);
+                sub = std::string(image.extension + 1) + "  /  " + GiB(it.size);
             } else {
                 const auto &pk = pkgs[i];
                 name = DisplayName(BaseName(pk.path));
@@ -1781,7 +2008,7 @@ int main(int argc, char **argv) {
             }
             ui::DrawText(46, y + 7, ui::Ellipsize(name, 18, 340), 18, sl ? ui::Accent : ui::Text);
             ui::DrawText(46, y + 31, sub, 14, ui::TextDim);
-            if (mk[i]) {
+            if (g_tab != 3 && mk[i]) {
                 ui::RoundRect(414, y + 17, 22, 22, 6, ui::Accent);
                 ui::DrawText(419, y + 17, "x", 17, ui::BgTop);
             } else if (sl) {
@@ -1798,19 +2025,30 @@ int main(int argc, char **argv) {
 
         /* Detail panel */
         ui::RoundRectOutlined(470, 130, 780, 290, 14, ui::Panel, ui::PanelEdge);
-        if (count && g_tab == 0) {
+        if (count && g_tab == 3) {
+            const Item &it = games[s];
+            ui::DrawText(500, 148, ui::Ellipsize(DisplayName(BaseName(it.path)), 30, 720), 30, ui::Text);
+            ui::DrawText(502, 196, ui::Ellipsize(it.path, 15, 720), 15, ui::TextDim);
+            ui::FillRect(500, 222, 720, 1, ui::Divider);
+            ui::DrawText(502, 242, "A closes Manager and mounts this game.", 20, ui::Accent);
+            ui::DrawText(502, 282, "Wait for the game card icon on the HOME menu.", 17, ui::Text);
+            ui::DrawText(502, 322, "An inserted virtual card is replaced. Remove any physical cartridge.", 15, ui::TextDim);
+            ui::DrawText(502, 354, "If mounting fails, open the overlay to read its status.", 15, ui::TextDim);
+        } else if (count && g_tab == 0) {
             const Item &it = items[s];
-            const bool xcz = EndsWith(it.path, ".xcz");
             const std::string file = BaseName(it.path);
             ui::DrawText(500, 148, ui::Ellipsize(DisplayName(file), 30, 720), 30, ui::Text);
-            std::string sub = xcz ? "XCZ  to  trimmed XCI" : "NSZ  to  NSP";
+            UsbCartImageName image{}; usbcartImageName(it.path.c_str(), &image);
+            std::string type = image.extension + 1;
+            for (auto &c : type) c = (char)toupper((unsigned char)c);
+            std::string sub = type + (g_output_xci ? "  to  XCI" : "  to  NSP");
             const std::string tid = TitleIdOf(file);
             if (!tid.empty()) sub += "  /  " + tid;
             ui::DrawText(502, 190, sub, 15, ui::TextDim);
             ui::FillRect(500, 222, 720, 1, ui::Divider);
-            ui::DrawText(502, 236, "Compressed size", 15, ui::TextDim);
+            ui::DrawText(502, 236, "Source size", 15, ui::TextDim);
             ui::DrawText(502, 258, GiB(it.size), 20, ui::Text);
-            ui::DrawText(720, 236, "Output", 15, ui::TextDim);
+            ui::DrawText(720, 236, g_output_xci ? "Output: XCI (ZR to change)" : "Output: NSP (ZR to change)", 15, ui::TextDim);
             ui::DrawText(720, 258, ui::Ellipsize(BaseName(OutputPath(it)), 20, 500), 20, ui::Text);
             ui::RoundRect(500, 306, 720, 92, 10, ui::Info);
             if (nmarked > 0) {
@@ -1821,7 +2059,7 @@ int main(int argc, char **argv) {
                 ui::DrawText(518, 320, "Ready to convert", 16, ui::Accent);
                 ui::DrawText(518, 344, "Written next to the original; a .part file until it is complete.", 15, ui::TextDim);
             }
-            ui::DrawText(518, 368, del ? "The original NSZ/XCZ is deleted after a successful conversion." : "The original NSZ/XCZ is kept. Y deletes it after converting.", 15, del ? ui::Warn : ui::TextDim);
+            ui::DrawText(518, 368, del ? "The source is deleted after successful conversion." : "The source is kept. Y enables deletion after conversion.", 15, del ? ui::Warn : ui::TextDim);
         } else if (count) {
             const InstallItem &pk = pkgs[s];
             const std::string file = BaseName(pk.path);
@@ -1857,12 +2095,14 @@ int main(int argc, char **argv) {
             ui::DrawText(518, 368, label, 15, ui::Text);
         } else {
             ui::DrawText(500, 148, "Nothing selected", 30, ui::Text);
-            ui::DrawText(502, 190, g_tab == 0 ? "Put .nsz or .xcz games on the USB drive, then press - to rescan."
+            ui::DrawText(502, 190, g_tab == 3 ? "Put games on USB or in sd:/games, then press - to rescan." : g_tab == 0 ? "Put NSP, XCI, NSZ or XCZ games on USB; - refreshes the shared list."
                                               : "Put update/DLC .nsp or .nsz files on the USB drive, then press - to rescan.", 15, ui::TextDim);
         }
 
-        if (g_tab == 0) {
-            Footer({ { "UP / DOWN", "Select", false }, { "X", "Mark", false }, { "Y", del ? "Delete original: On" : "Delete original: Off", false }, { "ZL", "Mark all", false }, { "-", "Rescan", false }, { "A", nmarked ? "Convert marked" : "Convert", true } }, "+", "Exit");
+        if (g_tab == 3) {
+            Footer({ { "UP / DOWN", "Select", false }, { "-", "Rescan", false }, { "A", "Mount and close", true } }, "+", "Exit");
+        } else if (g_tab == 0) {
+            Footer({ { "X", "Mark", false }, { "Y", del ? "Delete source: On" : "Delete source: Off", false }, { "ZR", g_output_xci ? "Output: XCI" : "Output: NSP", false }, { "ZL", "Mark all", false }, { "-", "Rescan", false }, { "A", nmarked ? "Convert marked" : "Convert", true } }, "+", "Exit");
         } else {
             Footer({ { "X", "Mark", false }, { "Y", to_nand ? "To: System" : "To: microSD", false }, { "ZL", "Mark all", false }, { "-", "Rescan", false }, { "RS", "Check", false }, { "ZR", "Force Install", false }, { "A", nmarked ? "Install marked" : "Install", true } }, "+", "Exit");
         }
@@ -1871,9 +2111,10 @@ int main(int argc, char **argv) {
 
     if (g_ncm_ok) ncmExit();
     if (g_has_srv) serviceClose(&g_srv);
-    serviceClose(&g_usb);
     appletSetMediaPlaybackState(false);
     appletSetAutoSleepDisabled(false);
     ui::Exit();
+    /* Closing this session releases the queued mount only after UI teardown. */
+    serviceClose(&g_usb);
     return 0;
 }

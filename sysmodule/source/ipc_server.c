@@ -28,6 +28,7 @@ void ipcServerExit(IpcServer *srv) {
 }
 
 static void removeSession(IpcServer *srv, u32 idx) {
+    if (srv->session_closed) srv->session_closed(srv->user, srv->sessions[idx]);
     svcCloseHandle(srv->sessions[idx]);
     srv->sessions[idx] = srv->sessions[srv->num_sessions - 1];
     srv->num_sessions--;
@@ -60,7 +61,7 @@ static void writeEmptyReply(Result rc) {
 }
 
 /* Returns false if the session should be closed. */
-static bool handleMessage(IpcServer *srv) {
+static bool handleMessage(IpcServer *srv, Handle session) {
     void *tls = armGetTls();
     HipcParsedRequest p = hipcParseRequest(tls);
 
@@ -92,6 +93,7 @@ static bool handleMessage(IpcServer *srv) {
 
             IpcRequest req = {0};
             req.cmd_id    = hdr->command_id;
+            req.session   = session;
             req.data      = raw + sizeof(CmifInHeader);
             req.data_size = p.meta.num_data_words * 4 > sizeof(CmifInHeader) + 16 ? p.meta.num_data_words * 4 - sizeof(CmifInHeader) - 16 : 0;
             req.has_pid   = p.meta.send_pid;
@@ -147,7 +149,7 @@ Result ipcServerProcess(IpcServer *srv, u64 timeout_ns) {
 
     const u32 sidx = idx - 1;
     const Handle session = srv->sessions[sidx];
-    if (!handleMessage(srv)) {
+    if (!handleMessage(srv, session)) {
         removeSession(srv, sidx);
         return 0;
     }

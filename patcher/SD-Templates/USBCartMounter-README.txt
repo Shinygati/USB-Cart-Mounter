@@ -33,8 +33,18 @@ Sleep:     USB images prevent automatic sleep and eject when you put the console
            insert again after waking. MicroSD images allow normal sleep and stay mounted.
 Convert:   NSZ that USB Cart Mounter refuses (big compression window) -> open USB Cart Mounter Manager
            (switch/USBCartManager) from hbmenu -> Convert tab.
-Keys:      REQUIRED. Put Lockpick_RCM's prod.keys in the SD card root (sd:/prod.keys; also
-           looked for in sd:/switch/ and sd:/config/usbcart/). Nothing mounts without it. The file
+Manager:   Open switch/USBCartManager from hbmenu. On Games, A closes Manager and mounts
+           the selected USB or sd:/games image. Wait for its game card icon on HOME.
+           L/R switches to Convert, Updates and DLC. Use matching Manager/cm_usb files.
+           Games and Convert share the overlay's cached list and background scan.
+           On Convert, ZR selects NSP or XCI output (NSP/XCI/NSZ/XCZ input; no compressed
+           output). NSP/NSZ to XCI requires prod.keys. NSZ to XCI uses temporary NSP space.
+           Conversion refreshes the list and prefers the output even if the source is kept.
+           Existing output files and split originals are kept.
+Keys:      REQUIRED. One prod.keys is enough; sd:/switch/prod.keys can be shared with other
+           homebrew. Search order: sd:/prod.keys, sd:/switch/prod.keys, then
+           sd:/config/usbcart/prod.keys. The first file found is used; remove an obsolete
+           SD-root copy when keeping keys in switch/. Nothing mounts without it. The file
            is checked (its keys must match its master keys); a missing or bad file is looked
            for again on every mount, so no reboot is needed after copying it. A game whose
            NCAs the keys cannot decrypt, or that needs a newer key generation, is refused:

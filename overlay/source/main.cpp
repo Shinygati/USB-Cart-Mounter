@@ -22,6 +22,7 @@
 
 #include "usbcart_ipc.h"
 #include "usbcart_image_path.h"
+#include "usbcart_game_cache.hpp"
 #include "usbcart_boot_status.h"
 
 namespace {
@@ -250,10 +251,10 @@ namespace {
         );
     }
 
-    Result UsbStartGameScan(bool sdSource) {
+    Result UsbStartGameScan(bool sdSource, bool force) {
         Session s(CM_USB_SERVICE_NAME);
         if (!s.ok()) return NotRunning;
-        const u32 source = sdSource ? 1 : 0;
+        const u32 source = (sdSource ? UsbCartScan_SourceSd : 0u) | (force ? UsbCartScan_Force : 0u);
         return serviceDispatchIn(s.get(), UsbCartCmd_StartGameScan, source);
     }
     Result UsbGetGameScan(UsbCartGameScanStatus *out) {
@@ -491,33 +492,20 @@ namespace {
     /* The list is cached on the SD card. cm_usb deletes the cache at boot and whenever a USB drive
        is connected or removed, so the drives are only scanned the first time after a reboot, after a
        drive change, or with "Rescan USB drives". */
-    const char *GamesCachePath() { return g_sd_source ? "sdmc:/config/usbcart/sd_games_cache.txt" : "sdmc:/config/usbcart/games_cache.txt"; }
-    constexpr const char *GamesCacheMagic = "USBCART-GAMES 3";
+    const char *GamesCachePath() { return usbcart_cache::Path(g_sd_source); }
+    constexpr const char *GamesCacheMagic = usbcart_cache::Magic;
 
     bool LoadGamesCache() {
-        FILE *f = std::fopen(GamesCachePath(), "r");
-        if (!f) return false;
-        char line[CM_PATH_MAX + 64];
-        int exfat = 0, other = 0;
-        bool ok = std::fgets(line, sizeof(line), f) && std::strncmp(line, GamesCacheMagic, std::strlen(GamesCacheMagic)) == 0 &&
-                  std::sscanf(line + std::strlen(GamesCacheMagic), " mounted=%d unsupported=%d", &exfat, &other) == 2;
+        std::vector<usbcart_cache::Entry> entries;
+        bool mounted = false, unsupported = false;
+        if (!usbcart_cache::Load(g_sd_source, entries, mounted, unsupported)) return false;
         std::vector<Game> games;
-        while (ok && std::fgets(line, sizeof(line), f)) {
-            char *tab = std::strchr(line, '\t');
-            if (!tab) continue;
-            *tab = 0;
-            char *path = tab + 1;
-            path[std::strcspn(path, "\r\n")] = 0;
-            if (g_sd_source ? !usbcartSdGamesPath(path) : std::strncmp(path, "ums", 3) != 0) { ok = false; break; }
-            games.push_back(Game{ path, DisplayName(BaseName(path).c_str()), std::strtoull(line, nullptr, 10) });
-        }
-        std::fclose(f);
-        if (!ok) return false;
+        for (const auto &entry : entries) games.push_back(Game{ entry.path, DisplayName(BaseName(entry.path).c_str()), entry.size });
         g_games.swap(games);
         Deduplicate(g_games);
         std::sort(g_games.begin(), g_games.end(), [](const Game &a, const Game &b) { return strcasecmp(a.name.c_str(), b.name.c_str()) < 0; });
-        g_has_usb = exfat != 0;
-        g_has_unsupported_fs = other != 0;
+        g_has_usb = mounted;
+        g_has_unsupported_fs = unsupported;
         g_sd_available = g_sd_source;
         return true;
     }
@@ -572,7 +560,7 @@ namespace {
             g_scan_sm = &sm;
             // Always hand the request to cm_usb, even if B already closed the
             // overlay. Shutdown only stops this local status waiter, not the job.
-            rc = UsbStartGameScan(g_sd_source);
+            rc = UsbStartGameScan(g_sd_source, g_scan_force);
             while (R_SUCCEEDED(rc) && !g_scan_cancel.load()) {
                 UsbCartGameScanStatus status{};
                 rc = UsbGetGameScan(&status);

@@ -72,6 +72,7 @@ enum {
     UsbCartErr_BadKeys        = 29,   /* prod.keys found but incomplete / corrupt */
     UsbCartErr_Firmware       = 30,
     UsbCartErr_BootDisabled   = 31,
+    UsbCartErr_MountPending   = 32,
 };
 
 /* ------------------------------------------------------------------ */
@@ -697,6 +698,7 @@ static void cmdClearReadOnly(const IpcRequest *req, IpcResponse *resp) {
 }
 
 #include "usbcart_card.inc"
+#include "usbcart_mount_queue.inc"
 #include "usbcart_fsstatus.inc"
 #include "usbcart_scan.inc"
 
@@ -725,6 +727,7 @@ static void handler(void *user, const IpcRequest *req, IpcResponse *resp) {
         case UsbCartCmd_ReadCard:        cmdUsbCartReadCard(req, resp);      break;
         case UsbCartCmd_StartGameScan:   cmdStartGameScan(req, resp);        break;
         case UsbCartCmd_GetGameScan:     cmdGetGameScan(resp);               break;
+        case UsbCartCmd_QueueInsert:     cmdUsbCartQueueInsert(req, resp);   break;
         default: resp->rc = MAKERESULT(11, 221); /* sf::ResultUnknownCommand-equivalent */ break;
     }
 }
@@ -800,9 +803,11 @@ int main(int argc, char **argv) {
         logLine("service registration failed: 0x%x", rc);
         diagAbortWithResult(rc);
     }
+    srv.session_closed = usbcartMountSessionClosed;
 
     while (true) {
         rc = ipcServerProcess(&srv, UINT64_MAX);
+        usbcartProcessQueuedMount();
         if (R_FAILED(rc)) {
             logLine("ipc loop error: 0x%x", rc);
             svcSleepThread(10000000ULL);
