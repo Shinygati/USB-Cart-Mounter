@@ -10,7 +10,7 @@ Atmosphère tweaks. USB Cart Mounter loads a lightly patched FS module at boot, 
 the rest of the system stays stock.
 
 This was a personal project for my own console. It targets **firmware 23.5.0 (exFAT)
-on sysNAND**, booting through hekate. Other firmware versions require a matching
+on sysNAND or EmuNAND**, booting through hekate. Other firmware versions require a matching
 port and release delta.
 
 ## Requirements
