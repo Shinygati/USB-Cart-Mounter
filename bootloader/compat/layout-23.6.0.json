@@ -1,0 +1,12 @@
+{
+  "prefix_size": 65536,
+  "module_size": 368640,
+  "total_prefix": 434176,
+  "bridge_enter": 2446500,
+  "bridge_resume": 2446676,
+  "native_entry_branch": 148,
+  "target_hash": "8c8053e70c383dd972c108a143bfb0f727bd6f94057db8b987ecce95dcc5c85e",
+  "module_hash": "76f87cbf8b071733b423bf0504ff85e0b026e7a36ac266af78ca749fbcfda728",
+  "source_hash": "87d3aee8069df4b9db0d3f523bc96ef04d41d4e1a167f3eccb01bd857ad55e41",
+  "target_size": 3014660
+}

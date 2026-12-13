@@ -12,7 +12,7 @@ New-Item -ItemType Directory -Force $buildRoot | Out-Null
 Write-Host "Preparing Switch build workspace: $buildRoot"
 # Copy only component sources/dependencies. Never copy FS dumps, payloads, or release archives.
 # A real copy is intentional: Make resolves links back to the path containing spaces.
-foreach ($name in @('common','source','sysmodule','overlay','manager','bootloader')) {
+foreach ($name in @('common','source','sysmodule','overlay','manager','bootloader','tools')) {
     $source = Join-Path $root $name
     $destination = Join-Path $buildRoot $name
     # Exclude the Manager binary by name: '*.nro' would also exclude Makefile.nro.

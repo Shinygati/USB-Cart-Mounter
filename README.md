@@ -9,13 +9,13 @@ It grew out of an earlier project that mounted backups from USB and relied on
 Atmosphère tweaks. USB Cart Mounter loads a lightly patched FS module at boot, so
 the rest of the system stays stock.
 
-This was a personal project for my own console. It targets **firmware 23.5.0 (exFAT)
+This was a personal project for my own console. It targets **firmware 23.5.0 or 23.6.0 (exFAT)
 on sysNAND or EmuNAND**, booting through hekate. Other firmware versions require a matching
 port and release delta.
 
 ## Requirements
 
-- A Switch on **system firmware 23.5.0 (exFAT)**, running Atmosphère and booted via hekate.
+- A Switch on **system firmware 23.5.0 or 23.6.0 (exFAT)**, running Atmosphère and booted via hekate.
 - A USB drive formatted as FAT12/16/32, exFAT, NTFS or EXT2/3/4, or a MicroSD card formatted as FAT32 or exFAT.
 - **Your own original FS dump** matching the supported firmware and exFAT variant (an sd card formatted as fat32 still works).
 - The **USB Cart Mounter FS Patcher** for Windows or Linux to generate your personal `fs.kip`.
@@ -48,7 +48,7 @@ under `sd:/config/usbcart/`; remove old VCM overlays to avoid running an older b
    - `backup/<console-id>/pkg/main/pkg2/ini1.bin`
    - Older hekate versions may use `backup/<console-id>/pkg2/ini1.bin`.
 
-4. Run the patcher and select the dump with **Browse**. It also scans beside itself
+4. Run the patcher, choose **Firmware: 23.5.0 exFAT** or **Firmware: 23.6.0 exFAT**, and select a matching dump with **Browse**. It also scans beside itself
    for matching `.kip`, `.kip1` and `.kips` files; **Rescan** checks again after adding a file.
    Compressed and uncompressed FS KIPs are supported. Wrong firmware, the FAT32-only
    variant, modified dumps and already-patched KIPs are rejected.
@@ -70,16 +70,15 @@ normal sysNAND and emuMMC entries retain their normal FS loading path. Atmosphè
 and the official emuMMC module are unchanged. Normal boot entries disable USB Cart
 Mounter's auto-mounting. The compatibility payload uses hekate's normal update
 mechanism for older bootloader/reboot payloads to retain compatibility after reboot.
-A detected FS other than **23.5.0
-exFAT** skips the USB Cart Mounter replacement and continues booting the selected
+A detected FS other than **23.5.0 or 23.6.0 exFAT** skips the USB Cart Mounter replacement and continues booting the selected
 NAND normally, provided hekate supports that firmware. The overlay displays an
 unsupported-FS warning and blocks mounting for that boot. The handoff is recorded
 at `sd:/config/usbcart/boot_status.txt`.
 
 This compatibility build passes compilation and startup-bridge emulation checks;
-booting and sleep/wake on a real Switch still need validation. Regenerate your
-personal `fs.kip` with this release's patcher: the older generated KIP does not
-match this compatibility payload. FS dumps and generated KIPs are never bundled.
+23.6.0 booting and sleep/wake on a real Switch still need validation. Generate your
+personal `fs.kip` with this release's patcher using a dump matching the NAND you
+intend to boot. FS dumps and generated KIPs are never bundled.
 
 `<console-id>` is the folder under `backup`. The hekate dump tool reads system eMMC;
 the dumped FS must match the firmware and variant you intend to boot. The patcher
@@ -189,7 +188,7 @@ and AppImage packaging dependencies. Internet access is required to download mis
 dependencies.
 
 USB filesystem support uses the GPL build of libusbhsfs and links NTFS-3G and lwext4.
-The Switch still requires the supported **23.5.0 exFAT firmware variant**, regardless
+The Switch still requires the supported **23.5.0 or 23.6.0 exFAT firmware variant**, regardless
 of the USB drive format. USB discovery and scans run off the overlay UI thread;
 completed lists are cached by cm_usb. Press B to return to Ultrahand while loading;
 the scan continues even when you close Ultrahand and return to HOME. Reopen the
@@ -247,7 +246,7 @@ packaging) are already on `PATH`:
 ```
 
 **Compiling requires no FS dump, reference ZIP or prebuilt FS KIP.** It validates and
-embeds the supplied [release delta](patcher/patches/release.ucpatch) and
+embeds the supplied [23.5.0 delta](patcher/patches/release.ucpatch) and [23.6.0 delta](patcher/patches/23.6.0.ucpatch), and
 [checksum manifest](patcher/patches/release.json). Only the running patcher generates
 `fs.kip` from a user's dump. This delta is a
 required source-release asset; keep it and its manifest when uploading the project.

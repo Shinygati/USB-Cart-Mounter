@@ -14,6 +14,9 @@ $manifest = Get-Content -LiteralPath $PatchManifest -Raw | ConvertFrom-Json
 if ((Get-FileHash -LiteralPath $resource -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.patch_sha256) {
     throw 'The release delta does not match its manifest. No FS dumps are used during compilation.'
 }
+$resource236 = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'patches\23.6.0.ucpatch')).Path
+$manifest236 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'patches\23.6.0.json') -Raw | ConvertFrom-Json
+if ((Get-FileHash -LiteralPath $resource236 -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest236.patch_sha256) { throw 'The 23.6.0 delta does not match its manifest.' }
 $sdFolder = (Resolve-Path -LiteralPath $SdFilesDirectory).Path
 $out = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Force -Path $out | Out-Null
@@ -25,9 +28,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Asset checker compilation failed.' }
     & $checker $resource $sdFolder
     if ($LASTEXITCODE -ne 0) { throw 'Release assets are invalid.' }
+    & $checker $resource236 $sdFolder
+    if ($LASTEXITCODE -ne 0) { throw '23.6.0 release assets are invalid.' }
     if ($ValidateOnly) { return }
     $exe = Join-Path $scratch 'USBCartMounter-Patcher.exe'
-    & $compiler /nologo /optimize+ /target:winexe "/out:$exe" "/resource:$resource,release.patch" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll (Join-Path $PSScriptRoot 'Core.cs') (Join-Path $PSScriptRoot 'Program.cs')
+    & $compiler /nologo /optimize+ /target:winexe "/out:$exe" "/resource:$resource,release.patch" "/resource:$resource236,23.6.0.patch" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll (Join-Path $PSScriptRoot 'Core.cs') (Join-Path $PSScriptRoot 'Program.cs')
     if ($LASTEXITCODE -ne 0) { throw 'UI compilation failed.' }
     Copy-Item -LiteralPath $exe -Destination $out -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.txt') -Destination $out -Force

@@ -31,6 +31,7 @@ $files = @{
     'switch\.overlays\usbcart.ovl' = 'overlay\usbcart.ovl'
     'switch\USBCartManager\USBCartManager.nro' = 'manager\USBCartManager.nro'
     'bootloader\payloads\USBCartMounter-hekate-6.5.5.bin' = 'bootloader\USBCartMounter-hekate-6.5.5.bin'
+    'bootloader\sys\usbcart-emummc-2360.kipm' = 'bootloader\USBCartMounter-emummc-2360.kipm'
     'bootloader\sys\nyx.bin' = 'bootloader\USBCartMounter-nyx.bin'
     'atmosphere\reboot_payload.bin' = 'bootloader\USBCartMounter-hekate-6.5.5.bin'
     'bootloader\update.bin' = 'bootloader\USBCartMounter-hekate-6.5.5.bin'
@@ -43,6 +44,8 @@ foreach ($entry in $files.GetEnumerator()) {
     Copy-Item -LiteralPath $source -Destination $destination
     if (!$PackageOnly) { Copy-Item -LiteralPath $source -Destination (Join-Path $root $entry.Value) -Force }
 }
+Assert-Emummc236Module -ModuleFile (Join-Path $sd 'bootloader\sys\usbcart-emummc-2360.kipm') -HeaderFile (Join-Path $componentRoot 'bootloader\compat\usbcart236_module.h')
+if (!$PackageOnly) { Copy-Item -LiteralPath (Join-Path $componentRoot 'bootloader\compat\usbcart236_module.h') -Destination (Join-Path $root 'bootloader\compat\usbcart236_module.h') -Force }
 Assert-CompatibilityPayload -Payload (Join-Path $sd 'bootloader\payloads\USBCartMounter-hekate-6.5.5.bin') `
     -VersionsFile (Join-Path $componentRoot 'bootloader\hekate\Versions.inc')
 $templates = Join-Path $PSScriptRoot 'SD-Templates'
@@ -51,11 +54,16 @@ New-Item -ItemType Directory -Force $bootIni | Out-Null
 Copy-Item -LiteralPath (Join-Path $templates 'usbcart.ini') -Destination $bootIni
 Copy-Item -LiteralPath (Join-Path $templates 'USBCartMounter-README.txt') -Destination $sd
 Copy-Item -LiteralPath (Join-Path $root 'bootloader\LICENSE') -Destination (Join-Path $sd 'bootloader\payloads\USBCartMounter-hekate-LICENSE.txt')
+$emuSource = Join-Path $sd 'licenses\emummc'
+New-Item -ItemType Directory -Force $emuSource | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'bootloader\emummc\LICENSE') -Destination $emuSource
 $hekateSourceName = 'USBCartMounter-hekate-6.5.5-source.tar.gz'
 $hekateSource = Join-Path $componentRoot ('bootloader\' + $hekateSourceName)
 if (!(Test-Path -LiteralPath $hekateSource)) { throw 'Missing corresponding hekate source archive. Build the compatibility payload before packaging.' }
 Copy-Item -LiteralPath $hekateSource -Destination (Join-Path $stage $hekateSourceName)
 if (!$PackageOnly) { Copy-Item -LiteralPath $hekateSource -Destination (Join-Path $root ('bootloader\' + $hekateSourceName)) -Force }
+Copy-Item -LiteralPath (Join-Path $componentRoot 'bootloader\USBCartMounter-emummc-source.tar.gz') -Destination $stage
+if (!$PackageOnly) { Copy-Item -LiteralPath (Join-Path $componentRoot 'bootloader\USBCartMounter-emummc-source.tar.gz') -Destination (Join-Path $root 'bootloader\USBCartMounter-emummc-source.tar.gz') -Force }
 $usbLicense = Join-Path $sd 'licenses\libusbhsfs'
 New-Item -ItemType Directory -Force $usbLicense | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'sysmodule\licenses\libusbhsfs-GPL-2.0-or-later.md') -Destination $usbLicense
@@ -80,7 +88,7 @@ if (Test-Path -LiteralPath $existingSd) {
     Move-Item -LiteralPath $resolvedSd -Destination $backupSd
 }
 Copy-Item -LiteralPath $sd -Destination $release -Recurse
-$names = @('USBCartMounter-Patcher.exe','README.txt',$hekateSourceName)
+$names = @('USBCartMounter-Patcher.exe','README.txt',$hekateSourceName,'USBCartMounter-emummc-source.tar.gz')
 if (!$SkipLinux) { $names += 'USBCartMounter-Patcher-x86_64.AppImage' }
 foreach ($name in $names) { Copy-Item -LiteralPath (Join-Path $stage $name) -Destination $release -Recurse -Force }
 # Package the fresh stage so unrelated files in an existing release directory

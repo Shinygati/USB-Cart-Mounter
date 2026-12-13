@@ -36,7 +36,7 @@ https://github.com/CTCaer/hekate/releases
    a dump only when its contents match the supported FS. Patched/wrong dumps are
    skipped. Rescan checks again after adding a file; Browse is always available.
 3. Select your own original FS.kip, FS.kip1, or hekate pkg2/ini1.bin dump.
-   This release requires the matching 23.5.0 exFAT FS. Compressed and plain KIPs
+   This release requires the matching 23.5.0 or 23.6.0 exFAT FS. Compressed and plain KIPs
    are supported. Package2, encrypted content, other firmware, and already patched
    dumps are not accepted. No keys are requested or bundled.
 4. Choose FS KIP only or Complete SD release, then Generate and choose a save path.
@@ -91,3 +91,11 @@ Linux GUI: Avalonia (MIT), https://github.com/AvaloniaUI/Avalonia
 Bundled runtime: .NET (MIT), https://github.com/dotnet/runtime
 AppImage runtime: https://github.com/AppImage/type2-runtime
 SquashFS packaging tools (build time only): https://github.com/plougher/squashfs-tools
+
+Select the firmware version in the patcher before generating your KIP. The original
+dump must match that selection and the NAND you will boot. Firmware 23.6.0 emuMMC
+uses the included bootloader/sys/usbcart-emummc-2360.kipm with the matching custom
+Hekate 6.5.5 payload. Keep the official emummc.kipm for 23.5.0.
+
+Full builds also compile the bundled bootloader/emummc source with devkitA64, libnx
+and Python 3. No firmware dumps or console keys are needed to build the release.

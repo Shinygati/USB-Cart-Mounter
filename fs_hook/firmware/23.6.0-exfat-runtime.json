@@ -1,0 +1,111 @@
+{
+ "firmware": "23.6.0-exfat",
+ "program_id": "0x100000000000000",
+ "segment_sha256": [
+  "6cec381101b154c3353d8ff4934e45852670ef71e0b42923d6bb5e3646aeb032",
+  "cc471d4f94f19fa7421fb75563f37acb63633874604600cdf5d466f47a95750f",
+  "ebe3b5283666a2f6843173c29ae8576f936599f844a65f6d96a84ac0e0031e49"
+ ],
+ "segment_ranges": [
+  [
+   0,
+   2012324
+  ],
+  [
+   2015232,
+   436652
+  ],
+  [
+   2453504,
+   128344
+  ],
+  [
+   2584576,
+   14266368
+  ]
+ ],
+ "prologues": {
+  "activate": "0xa9bf7bfd",
+  "deactivate": "0xa9bf7bfd",
+  "inserted": "0xa9bf7bfd",
+  "valid": "0xa9be7bfd",
+  "read": "0xa9bd7bfd",
+  "status": "0xa9be7bfd",
+  "id": "0xa9be7bfd",
+  "header": "0xa9be7bfd",
+  "devid": "0xa9be7bfd",
+  "imghash": "0xa9be7bfd",
+  "cert": "0xa9bd7bfd",
+  "info11": "0xa9be7bfd",
+  "mode0": "0xa9bf7bfd",
+  "secure": "0xa9bf7bfd",
+  "mode4": "0xa9bf7bfd",
+  "mode5": "0xa9bf7bfd",
+  "errinfo": "0xa9be7bfd",
+  "detect": "0xd10083ff"
+ },
+ "hardware_tested": false,
+ "virtual_mount": false,
+ "capabilities_sha256": "ea1d09bf2d79aefbcd3672639a0b1de3dbd1ac1f706f41a06f4f739f8d0232fb",
+ "wide_trace": {
+  "0x1912f0": "0xa9bd7bfd",
+  "0x191350": "0xa9be7bfd",
+  "0x191390": "0xa9bf7bfd",
+  "0x191400": "0xa9bd7bfd",
+  "0x191720": "0xa9bc7bfd",
+  "0x1917d0": "0xa9be7bfd",
+  "0x191880": "0xa9bf7bfd",
+  "0x1918d0": "0xa9bf7bfd",
+  "0x1919b0": "0xa9be7bfd",
+  "0x1919f0": "0xa9bd7bfd",
+  "0x191a40": "0xa9bd7bfd",
+  "0x191a90": "0xa9bc7bfd",
+  "0x191b00": "0xa9be7bfd",
+  "0x191b40": "0xa9be7bfd",
+  "0x191b80": "0xa9be7bfd",
+  "0x191bd0": "0xa9be7bfd",
+  "0x191c10": "0xa9be7bfd"
+ },
+ "nca_header_sign1_branch": {
+  "offset": "0x278b8",
+  "word": "0x36002400",
+  "note": "Verified same signature-1 RSA check and branch as 23.5.0; NOP in the virtual build."
+ },
+ "hooks": {
+  "activate": "0x191470",
+  "deactivate": "0x1914a0",
+  "inserted": "0x191600",
+  "valid": "0x191630",
+  "read": "0x191500",
+  "status": "0x1915c0",
+  "id": "0x191810",
+  "header": "0x1918f0",
+  "devid": "0x191690",
+  "imghash": "0x191790",
+  "cert": "0x1916d0",
+  "info11": "0x191930",
+  "mode0": "0x191440",
+  "secure": "0x1914d0",
+  "mode4": "0x191560",
+  "mode5": "0x191590",
+  "errinfo": "0x191970",
+  "detect": "0x191850"
+ },
+ "rtld_skip": {
+  "offset": "0x2f530",
+  "word": "0x54fffda1",
+  "next_region": "0x2f4e4"
+ },
+ "module_end_adrp": {
+  "offset": "0x74",
+  "words": [
+   "0xd0008081",
+   "0x91000021"
+  ]
+ },
+ "profile_version": 2,
+ "ported_from": "23.5.0-exfat",
+ "source_sha256": "87d3aee8069df4b9db0d3f523bc96ef04d41d4e1a167f3eccb01bd857ad55e41",
+ "stock_sha256": "18a5c20aca04ad0c9bc539088317da48c350fe2226c9c1cbe76983165b9122ec",
+ "port_validation": "Game-card wrapper block 0x1912f0..0x191dd0 matches 23.5.0 after PC-relative relocations. Core RTLD loop and NCA signature branch verified; module-end ADRP follows the new BSS end. Hardware validation pending."
+}

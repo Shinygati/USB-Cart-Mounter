@@ -1,4 +1,4 @@
-USB Cart Mounter - play NSP/NSZ/XCI/XCZ from USB or MicroSD as a game card (firmware 23.5.0 exFAT)
+USB Cart Mounter - play NSP/NSZ/XCI/XCZ from USB or MicroSD as a game card (firmware 23.5.0 or 23.6.0 exFAT)
 
 Boot:      Keep official hekate 6.5.5 support files, including the unchanged
            bootloader/sys/emummc.kipm. Copy the bundled SD-Files contents to the SD root,
@@ -7,18 +7,16 @@ Boot:      Keep official hekate 6.5.5 support files, including the unchanged
            The top-left tab keeps hekate v6.5.5, with USB Cart Mounter underneath for this loader.
            Open More configs -> USB Cart Mounter - SYS or EMU.
            Normal sysNAND/emuMMC entries retain their normal loading path; auto-mount is off.
-           Revision 5 retains the custom update/reboot payloads and matches the reconnect FS payload.
-           Regenerate your personal FS KIP for the reconnect fix included with this update.
 USB:       Supported formats: FAT12/16/32, exFAT, NTFS and EXT2/3/4 (libusbhsfs GPL).
-           The 23.5.0 exFAT firmware requirement is independent of the USB format.
+           The 23.5.0 / 23.6.0 exFAT firmware requirement is independent of the USB format.
 Loading:   cm_usb owns background scans and caches completed lists. B returns to Ultrahand's list;
            scanning continues when you return to HOME. Reopen the overlay to see the results.
            Folder and game names wrap across lines and use the light-blue theme colour.
-Fallback:  If the selected NAND's FS is not 23.5.0 exFAT, skip USB Cart Mounter and boot that
+Fallback:  If the selected NAND's FS is not 23.5.0 or 23.6.0 exFAT, skip USB Cart Mounter and boot that
            same NAND normally (when supported by hekate). The overlay displays an unsupported-FS
            warning and disables mounting. Status: sd:/config/usbcart/boot_status.txt.
 Testing:   This compatibility build passed compile/emulator checks; real Switch booting and
-           sleep/wake still need validation. Atmosphere and the official emuMMC are unchanged.
+           sleep/wake still need validation. Atmosphere is unchanged; install the matching bundled emuMMC module for 23.6.0.
 Mount:     Ultrahand -> USB Cart Mounter -> Game source -> USB hard drive or MicroSD.
            USB supports FAT12/16/32, exFAT, NTFS and EXT2/3/4. MicroSD can be FAT32 or exFAT; place games inside
            sd:/games (subfolders supported). Only this folder is scanned on MicroSD.
@@ -57,3 +55,8 @@ Configuration: sd:/config/usbcart/. Current files do not create a legacy VCM fol
 Remove old Virtual Game Card Manager overlays from switch/.overlays to avoid running an older build.
 
 atmosphere/kips/usbcart/fs.kip is built from your own console's FS: keep this zip private.
+
+Firmware: Select 23.5.0 or 23.6.0 exFAT in the patcher and use a matching original FS dump.
+          For 23.6.0 emuMMC, install the bundled usbcart-emummc-2360.kipm with the matching
+          compatibility payload. Keep the official emummc.kipm for 23.5.0.
+          23.6.0 has passed offline checks; real Switch boot and sleep/wake are unverified.

@@ -146,7 +146,7 @@ static Thread g_log_thread;
 static char g_log_queue[LOG_QUEUE_SIZE][320];
 static u32 g_log_head, g_log_count;
 static bool g_clear_games_cache;
-static bool usbcartScanOwnsUsbCache(void);
+static void usbcartInvalidateUsbGamesCache(void);
 
 static void logLine(const char *fmt, ...) {
     char line[320];
@@ -185,7 +185,7 @@ static void logThreadFunc(void *arg) {
             mutexUnlock(&g_log_lock);
             if (clear_cache) {
                 remove(GAMES_CACHE_PATH);
-                if (!usbcartScanOwnsUsbCache()) remove(USBCART_GAMES_CACHE_PATH);
+                usbcartInvalidateUsbGamesCache();
             }
             if (!have_line) break;
             FILE *f = fopen("sdmc:/atmosphere/logs/cartmount_usb.log", "a");

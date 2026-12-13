@@ -2427,7 +2427,7 @@ static void _nyx_main_menu(lv_theme_t * th)
 
 	lv_obj_t *tab_options = lv_tabview_add_tab(tv, SYMBOL_SETTINGS" Options");
 
-    if (nyx_str->version == 0x34050506) // Matching USB Cart Mounter loader.
+    if (nyx_str->version == 0x36050506) // Matching USB Cart Mounter loader.
     {
         // Keep the normal version label; use the existing space beneath it.
         // A non-clickable child leaves the first tab's touch target unchanged.

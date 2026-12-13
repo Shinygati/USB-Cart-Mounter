@@ -15,5 +15,6 @@
     <Compile Include="../Core.cs" Link="Core.cs" />
     <Compile Include="Program.cs" />
     <EmbeddedResource Include="$(PatchFile)" LogicalName="release.patch" />
+    <EmbeddedResource Include="../patches/23.6.0.ucpatch" LogicalName="23.6.0.patch" />
   </ItemGroup>
 </Project>

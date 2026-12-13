@@ -1,0 +1,9 @@
+{
+  "source_sha256": "87d3aee8069df4b9db0d3f523bc96ef04d41d4e1a167f3eccb01bd857ad55e41",
+  "source_size": 2577576,
+  "target_sha256": "8c8053e70c383dd972c108a143bfb0f727bd6f94057db8b987ecce95dcc5c85e",
+  "target_size": 3014660,
+  "firmware": "23.6.0 exFAT",
+  "format": 1,
+  "patch_sha256": "9396450017a8153dbb402ede8265dd313a9a8ecb339eecba859b0447f6d1d7c6"
+}

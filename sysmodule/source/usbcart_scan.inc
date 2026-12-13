@@ -15,10 +15,15 @@ static UsbCartGameScanStatus usbcartGameScanStatus(void) {
     return status;
 }
 
-static bool usbcartScanOwnsUsbCache(void) {
-    const UsbCartGameScanStatus status = usbcartGameScanStatus();
-    return status.state == UsbCartScan_Running && !status.sd_source &&
-           __atomic_load_n(&g_game_scan_epoch, __ATOMIC_ACQUIRE) == __atomic_load_n(&g_scan_usb_epoch, __ATOMIC_ACQUIRE);
+/* Serialize cache invalidation with publication. USB callbacks only enqueue
+ * invalidation; they never enter this lock or touch the SD filesystem. */
+static void usbcartInvalidateUsbGamesCache(void) {
+    mutexLock(&g_game_scan_lock);
+    const bool owned = (g_game_scan.state == UsbCartScan_Running || g_game_scan.state == UsbCartScan_Complete) &&
+        !g_game_scan.sd_source &&
+        __atomic_load_n(&g_game_scan_epoch, __ATOMIC_ACQUIRE) == __atomic_load_n(&g_scan_usb_epoch, __ATOMIC_ACQUIRE);
+    if (!owned) remove(USBCART_GAMES_CACHE_PATH);
+    mutexUnlock(&g_game_scan_lock);
 }
 
 static bool usbcartScanBaseGame(const char *name) {
@@ -106,8 +111,15 @@ static void usbcartGameScanWorker(void *arg) {
     mkdir("sdmc:/config/usbcart", 0777);
     remove(cache);
     if (!sd_source) {
-        /* No timeout: large/slow drives may take a while to mount. */
-        while (!(count = usbHsFsListMountedDevices(devices, 16))) svcSleepThread(250000000);
+        /* Bound discovery only. A PC/charging cable never supplies a filesystem.
+         * Directory traversal stays unbounded once a drive is mounted; later
+         * arrivals invalidate this empty result and are picked up by the UI. */
+        for (u32 poll = 0; ; poll++) {
+            count = usbHsFsListMountedDevices(devices, 16);
+            if (count || poll == 40) break;
+            svcSleepThread(250000000);
+        }
+        if (!count) logLine("game scan: no USB filesystem after discovery wait");
         work->epoch = __atomic_load_n(&g_scan_usb_epoch, __ATOMIC_ACQUIRE);
         __atomic_store_n(&g_game_scan_epoch, work->epoch, __ATOMIC_RELEASE);
         for (u32 i = 0; i < count; i++) {
@@ -135,18 +147,23 @@ static void usbcartGameScanWorker(void *arg) {
     if (fclose(work->cache) != 0 && R_SUCCEEDED(rc)) rc = CM_RESULT(CmUsbErr_WriteFailed);
     work->cache = NULL;
     if (usbcartScanDriveChanged(work)) rc = CM_RESULT(CmUsbErr_NoDevice);
-    if (R_SUCCEEDED(rc) && rename(temp, cache) != 0) rc = CM_RESULT(CmUsbErr_WriteFailed);
-    if (usbcartScanDriveChanged(work)) { remove(cache); rc = CM_RESULT(CmUsbErr_NoDevice); }
 done:
     if (work && work->cache) fclose(work->cache);
-    if (R_FAILED(rc)) remove(temp);
     mutexLock(&g_game_scan_lock);
+    /* Publication and delayed USB invalidation share this short SD-only
+     * critical section. Cleanup cannot delete a newly published current list. */
+    if (R_SUCCEEDED(rc)) {
+        if (usbcartScanDriveChanged(work)) rc = CM_RESULT(CmUsbErr_NoDevice);
+        else if (rename(temp, cache) != 0) rc = CM_RESULT(CmUsbErr_WriteFailed);
+        if (usbcartScanDriveChanged(work)) { remove(cache); rc = CM_RESULT(CmUsbErr_NoDevice); }
+    }
     const bool restart = g_game_scan_restart;
     g_game_scan_restart = false;
     g_game_scan.files = work ? work->files : 0;
     g_game_scan.result = rc;
     g_game_scan.state = restart ? UsbCartScan_Running : R_SUCCEEDED(rc) ? UsbCartScan_Complete : UsbCartScan_Failed;
     mutexUnlock(&g_game_scan_lock);
+    if (R_FAILED(rc)) remove(temp);
     logLine("game scan: %s, %u image(s), result 0x%x", sd_source ? "MicroSD" : "USB", work ? work->files : 0, rc);
     free(work);
     if (!restart) break;

@@ -242,6 +242,15 @@ namespace {
         return 0;
     }
 
+    Result UsbGetStorageStatus(CmUsbStatus *out) {
+        Session s(CM_USB_SERVICE_NAME);
+        if (!s.ok()) return NotRunning;
+        return serviceDispatch(s.get(), CmUsbCmd_GetStatus,
+            .buffer_attrs = { SfBufferAttr_HipcMapAlias | SfBufferAttr_Out },
+            .buffers = { { out, sizeof(*out) } },
+        );
+    }
+
     Result UsbCartGetStatus(UsbCartCardStatus *out) {
         Session s(CM_USB_SERVICE_NAME);
         if (!s.ok()) return NotRunning;
@@ -763,6 +772,7 @@ namespace {
             std::vector<std::string> m_item_info;   /* "NSP  11.6 GB" per item */
             std::string m_auto_path;
             u64 m_last_refresh = 0;
+            u32 m_usb_device_count = UINT32_MAX;
             bool m_rebuild_pending = false;   /* rescan + rebuild next frame (never inside a listener) */
             bool m_scan_pending = false;
             u64 m_notice_start = 0;
@@ -783,7 +793,7 @@ namespace {
 
                 list->addItem(new tsl::elm::CategoryHeader("Virtual game card"));
                 if (UnsupportedFsFirmware()) {
-                    auto *warning = new GameListItem("Unsupported FS firmware / variant", "Requires 23.5.0 exFAT - mounting disabled");
+                    auto *warning = new GameListItem("Unsupported FS firmware / variant", "Mounting disabled for this boot");
                     warning->setClickListener([](u64 keys) {
                         if (g_scan_open) return false;
                         if (keys & HidNpadButton_A) { tsl::changeTo<InfoGui>(); return true; }
@@ -986,6 +996,22 @@ namespace {
             void Refresh() {
                 UsbCartCardStatus st{};
                 const bool ok = R_SUCCEEDED(UsbCartGetStatus(&st));
+                CmUsbStatus usb{};
+                if (ok && !g_sd_source && R_SUCCEEDED(UsbGetStorageStatus(&usb))) {
+                    const bool changed = m_usb_device_count != UINT32_MAX && m_usb_device_count != usb.device_count;
+                    const bool stale = (!usb.device_count && g_has_usb) ||
+                        (usb.device_count && !g_has_usb && !g_has_unsupported_fs);
+                    m_usb_device_count = usb.device_count;
+                    if (changed || stale) {
+                        g_scanned = false;
+                        m_force_scan = true;
+                        m_scan_pending = true;
+                        m_notice_start = 0;
+                        m_status->setValue("Loading games");
+                        m_message->setName("USB drive loading...");
+                        return;
+                    }
+                }
                 m_status->setValue(UnsupportedFsFirmware() ? "Unsupported FS - mounting disabled" :
                                   BootDisabled() ? "Not enabled for this boot" : StatusLine(ok, st));
                 const bool show = ok && st.inserted;

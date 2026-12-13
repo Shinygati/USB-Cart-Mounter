@@ -3,11 +3,17 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 
 namespace USBCartPatcher {
 public static class Core {
+    public static readonly string[] FirmwareLabels = { "23.5.0 exFAT", "23.6.0 exFAT" };
+    public static Patch BundledPatch(int firmware) {
+        if (firmware < 0 || firmware >= FirmwareLabels.Length) throw new ArgumentOutOfRangeException("firmware");
+        return ReadPatch(Assembly.GetExecutingAssembly().GetManifestResourceStream(firmware == 0 ? "release.patch" : "23.6.0.patch"));
+    }
     public const int Limit = 64 * 1024 * 1024;
     public const string KipEntry = "atmosphere/kips/usbcart/fs.kip";
     static readonly byte[] Magic = Encoding.ASCII.GetBytes("USBCPAT1");

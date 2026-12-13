@@ -20,6 +20,7 @@ static void gfx_printf(const char *p,...){(void)p;}
 static void *sd_file_read(const char *p,u32 *n){(void)p;if(!test_module)return NULL;*n=test_module_size;void *copy=malloc(*n);memcpy(copy,test_module,*n);return copy;}
 static int se_sha_hash_256_oneshot(void *,const void *,u32);
 static u32 _pkg2_calc_kip1_size(pkg2_kip1_t *p){u32 n=sizeof(*p);for(int i=0;i<6;i++)n+=p->sections[i].size_comp;return n;}
+static int _kipm_inject(const char *path,char *name,pkg2_kip1_info_t *ki){(void)path;(void)name;(void)ki;return 0;}
 #include "../compat/usbcart_compat.inl"
 /* Stub cryptographic identities only for marked synthetic fixtures. Production
  * hekate uses the hardware SHA-256 implementation and the complete allowlist. */

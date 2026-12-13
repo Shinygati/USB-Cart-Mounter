@@ -15,10 +15,14 @@ namespace USBCartLinux {
 static class Program {
     [STAThread] public static int Main(string[] args) {
         if (args.Length == 2 && args[0] == "--verify-source") {
-            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("release.patch")) {
-                var patch = Core.ReadPatch(stream);
-                Console.WriteLine(Core.Hex(Core.Hash(Core.Apply(Core.ReadDump(args[1]), patch)))); return 0;
+            byte[] source = Core.ReadDump(args[1]);
+            for (int i = 0; i < Core.FirmwareLabels.Length; i++) {
+                var candidate = Core.BundledPatch(i);
+                if (Core.Hex(Core.Hash(source)) == Core.Hex(candidate.SourceHash)) {
+                    Console.WriteLine(Core.Hex(Core.Hash(Core.Apply(source, candidate)))); return 0;
+                }
             }
+            throw new InvalidDataException("No bundled firmware matches this dump.");
         }
         AppBuilder.Configure<App>().UsePlatformDetect().StartWithClassicDesktopLifetime(args); return 0;
     }
@@ -35,15 +39,18 @@ sealed class PatcherWindow : Window {
     readonly TextBox log = new TextBox { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 90 };
     readonly Button browse = new Button { Content = "Browse..." }, scan = new Button { Content = "Rescan" }, generate = new Button { Content = "Generate", HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center };
     readonly ComboBox format = new ComboBox { ItemsSource = new[] { "FS KIP only (fs.kip)", "Complete SD release (.zip)" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
-    readonly Core.Patch patch;
+    readonly ComboBox firmware = new ComboBox { ItemsSource = new[] { "Firmware: 23.5.0 exFAT", "Firmware: 23.6.0 exFAT" }, SelectedIndex = 1, HorizontalAlignment = HorizontalAlignment.Stretch };
+    readonly TextBlock supported = new TextBlock();
+    Core.Patch patch;
     readonly string home;
     public PatcherWindow() {
         Title = "USB Cart Mounter | FS Patcher"; Width = 880; Height = 780; MinWidth = 780; MinHeight = 680;
         home = Path.GetDirectoryName(Environment.GetEnvironmentVariable("APPIMAGE") ?? Environment.ProcessPath) ?? AppContext.BaseDirectory;
-        using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("release.patch")) patch = Core.ReadPatch(stream);
+        patch = Core.BundledPatch(firmware.SelectedIndex);
         var body = new StackPanel { Margin = new Thickness(24), Spacing = 12 };
         body.Children.Add(new TextBlock { Text = "Generate your FS KIP", FontSize = 26, FontWeight = FontWeight.Bold });
-        body.Children.Add(new TextBlock { Text = "Supported FS: " + patch.Label + "\nA matching dump is required. No FS KIP is bundled." });
+        supported.Text = "Selected FS: " + patch.Label + "\nA matching dump is required. No FS KIP is bundled.";
+        body.Children.Add(supported);
         body.Children.Add(new TextBlock { Text = "How to dump your FS with hekate", FontWeight = FontWeight.Bold });
         body.Children.Add(new TextBox { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 220, Text =
             "1. Boot hekate with the SD inserted.\n2. Open Tools, then the bottom tab ending in Pkg1/2.\n" +
@@ -55,7 +62,7 @@ sealed class PatcherWindow : Window {
         body.Children.Add(new TextBlock { Text = "Your original FS dump (.kip, .kip1, .kips or ini1.bin)" });
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8 };
         row.Children.Add(input); Grid.SetColumn(browse, 1); row.Children.Add(browse); Grid.SetColumn(scan, 2); row.Children.Add(scan);
-        body.Children.Add(row); body.Children.Add(format); body.Children.Add(generate); body.Children.Add(log);
+        body.Children.Add(row); body.Children.Add(firmware); body.Children.Add(format); body.Children.Add(generate); body.Children.Add(log);
         body.Children.Add(new TextBlock { Text = "Runs locally. Keep your dump and generated KIP private.", Foreground = Brushes.Gray });
         Content = new ScrollViewer { Content = body };
         browse.Click += async delegate {
@@ -63,10 +70,15 @@ sealed class PatcherWindow : Window {
                 FileTypeFilter = new[] { new FilePickerFileType("FS dump") { Patterns = new[] { "*.kip", "*.kip1", "*.kips", "*.bin" } }, FilePickerFileTypes.All } });
             if (files.Count > 0) input.Text = files[0].TryGetLocalPath();
         };
+        firmware.SelectionChanged += delegate {
+            patch = Core.BundledPatch(firmware.SelectedIndex);
+            supported.Text = "Selected FS: " + patch.Label + "\nA matching dump is required. No FS KIP is bundled.";
+            log.Text = "Select a matching original " + patch.Label + " dump, then click Generate.";
+        };
         scan.Click += async delegate { await Scan(); }; generate.Click += async delegate { await Generate(); };
         Opened += async delegate { await Scan(); };
     }
-    void Busy(bool value) { input.IsEnabled = browse.IsEnabled = scan.IsEnabled = generate.IsEnabled = format.IsEnabled = !value; }
+    void Busy(bool value) { firmware.IsEnabled = input.IsEnabled = browse.IsEnabled = scan.IsEnabled = generate.IsEnabled = format.IsEnabled = !value; }
     async Task Scan() {
         Busy(true); log.Text = "Looking for matching .kip, .kip1 and .kips dumps beside the AppImage...";
         try {

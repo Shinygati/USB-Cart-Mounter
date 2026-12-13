@@ -9,19 +9,19 @@ namespace USBCartPatcher {
 public sealed class PatcherForm : Form {
     readonly TextBox input = new TextBox(), log = new TextBox();
     readonly Button browse = new Button(), generate = new Button(), scan = new Button();
-    readonly ComboBox format = new ComboBox();
+    readonly ComboBox format = new ComboBox(), firmware = new ComboBox();
     readonly Label supported = new Label();
     Core.Patch patch;
     public PatcherForm() {
-        Text = "USB Cart Mounter | FS Patcher"; ClientSize = new Size(840, 720);
-        MinimumSize = new Size(800, 730); Font = new Font("Segoe UI", 10);
+        Text = "USB Cart Mounter | FS Patcher"; ClientSize = new Size(840, 760);
+        MinimumSize = new Size(800, 770); Font = new Font("Segoe UI", 10);
         StartPosition = FormStartPosition.CenterScreen; BackColor = Color.FromArgb(245, 247, 250);
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(26), ColumnCount = 2, RowCount = 9 };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(26), ColumnCount = 2, RowCount = 10 };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42)); layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 55));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 240));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 29)); layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40)); layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 45));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40)); layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40)); layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 45));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
         var title = new Label { Text = "Generate your FS KIP", Font = new Font("Segoe UI", 20, FontStyle.Bold), Dock = DockStyle.Fill };
         layout.Controls.Add(title, 0, 0); layout.SetColumnSpan(title, 2);
@@ -53,25 +53,33 @@ public sealed class PatcherForm : Form {
         browse.Text = "Browse..."; browse.Dock = DockStyle.Fill;
         browse.Click += delegate { using (var dialog = new OpenFileDialog { Filter = "FS dump|*.kip;*.kip1;*.kips;*.bin|All files|*.*", Title = "Select your own original FS dump" }) if (dialog.ShowDialog(this) == DialogResult.OK) input.Text = dialog.FileName; };
         layout.Controls.Add(input, 0, 4); layout.Controls.Add(browse, 1, 4);
+        firmware.DropDownStyle = ComboBoxStyle.DropDownList; firmware.Dock = DockStyle.Fill;
+        firmware.Items.AddRange(new object[] { "Firmware: 23.5.0 exFAT", "Firmware: 23.6.0 exFAT" });
+        layout.Controls.Add(firmware, 0, 5); layout.SetColumnSpan(firmware, 2);
         format.DropDownStyle = ComboBoxStyle.DropDownList; format.Dock = DockStyle.Fill;
         format.Items.AddRange(new object[] { "FS KIP only (fs.kip)", "Complete SD release (.zip)" }); format.SelectedIndex = 0;
-        layout.Controls.Add(format, 0, 5); layout.SetColumnSpan(format, 2);
+        layout.Controls.Add(format, 0, 6); layout.SetColumnSpan(format, 2);
         generate.Text = "Generate"; generate.Dock = DockStyle.Fill; generate.BackColor = Color.FromArgb(24, 100, 180); generate.ForeColor = Color.White;
         generate.FlatStyle = FlatStyle.Flat; generate.Click += async delegate { await Generate(); };
-        layout.Controls.Add(generate, 0, 6); layout.SetColumnSpan(generate, 2);
+        layout.Controls.Add(generate, 0, 7); layout.SetColumnSpan(generate, 2);
         log.Multiline = true; log.ReadOnly = true; log.ScrollBars = ScrollBars.Vertical; log.Dock = DockStyle.Fill;
-        log.BackColor = Color.White; layout.Controls.Add(log, 0, 7); layout.SetColumnSpan(log, 2);
+        log.BackColor = Color.White; layout.Controls.Add(log, 0, 8); layout.SetColumnSpan(log, 2);
         var footer = new Label { Text = "Runs locally. Keep your dump and generated KIP private.", Dock = DockStyle.Fill, ForeColor = Color.DimGray };
-        layout.Controls.Add(footer, 0, 8); layout.SetColumnSpan(footer, 2); Controls.Add(layout);
+        layout.Controls.Add(footer, 0, 9); layout.SetColumnSpan(footer, 2); Controls.Add(layout);
         try {
-            patch = Core.ReadPatch(Assembly.GetExecutingAssembly().GetManifestResourceStream("release.patch"));
+            firmware.SelectedIndexChanged += delegate {
+                patch = Core.BundledPatch(firmware.SelectedIndex);
+                supported.Text = "Selected FS: " + patch.Label + "\nA matching dump is required. No FS KIP is bundled.";
+                log.Text = "Select a matching original " + patch.Label + " dump, then click Generate.";
+            };
+            firmware.SelectedIndex = 1;
             supported.Text = "Supported FS: " + patch.Label + "\nA matching dump is required. No FS KIP is bundled.";
             log.Text = "Select your FS dump, choose an output format, then click Generate.";
         } catch (Exception ex) { log.Text = "Cannot load release patch: " + ex.Message; generate.Enabled = scan.Enabled = false; }
         Shown += async delegate { if (patch != null) await ScanBesideExe(); };
     }
     async Task ScanBesideExe() {
-        scan.Enabled = generate.Enabled = browse.Enabled = input.Enabled = false;
+        firmware.Enabled = scan.Enabled = generate.Enabled = browse.Enabled = input.Enabled = false;
         log.Text = "Looking for a matching .kip, .kip1 or .kips dump beside the EXE...";
         try {
             var matches = await Task.Run(() => Core.FindMatchingDumps(AppDomain.CurrentDomain.BaseDirectory, patch));
@@ -82,10 +90,10 @@ public sealed class PatcherForm : Form {
                 if (matches.Count > 1) log.AppendText("\r\n" + matches.Count + " matching dumps found; selected the first by filename. Browse can select another.");
             } else log.Text = "No matching .kip, .kip1 or .kips dump found beside the EXE.\r\nUse Browse, or add your original dump beside the EXE and click Rescan.";
         } catch (Exception ex) { log.Text = "Could not scan beside the EXE: " + ex.Message + "\r\nUse Browse to select your dump."; }
-        finally { scan.Enabled = generate.Enabled = browse.Enabled = input.Enabled = true; }
+        finally { firmware.Enabled = scan.Enabled = generate.Enabled = browse.Enabled = input.Enabled = true; }
     }
     async Task Generate() {
-        generate.Enabled = browse.Enabled = input.Enabled = format.Enabled = scan.Enabled = false;
+        firmware.Enabled = generate.Enabled = browse.Enabled = input.Enabled = format.Enabled = scan.Enabled = false;
         try {
             if (string.IsNullOrWhiteSpace(input.Text)) throw new IOException("Choose your original FS dump with Browse, or drag it into the file box.");
             string sourcePath = Path.GetFullPath(input.Text.Trim()); bool zip = format.SelectedIndex == 1;
@@ -109,7 +117,7 @@ public sealed class PatcherForm : Form {
                     (zip ? "\r\nExtract your personal ZIP to the SD card root." : "\r\nCopy to SD:/" + Core.KipEntry) + "\r\nKeep this generated file private.";
             }
         } catch (Exception ex) { log.Text = "Could not generate output:\r\n" + ex.Message; }
-        finally { generate.Enabled = browse.Enabled = input.Enabled = format.Enabled = scan.Enabled = true; }
+        finally { firmware.Enabled = generate.Enabled = browse.Enabled = input.Enabled = format.Enabled = scan.Enabled = true; }
     }
 }
 static class Program {

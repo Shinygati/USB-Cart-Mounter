@@ -5,7 +5,7 @@ if command -v cygpath >/dev/null; then
     ROOT="$(cygpath -u "$ROOT")"
 fi
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
-for tool in make; do
+for tool in make python3; do
     command -v "$tool" >/dev/null || { echo "Missing $tool in the devkitPro shell. Install it before a full build." >&2; exit 1; }
 done
 test -x "$DEVKITPRO/devkitA64/bin/aarch64-none-elf-gcc" || { echo 'Missing devkitA64 toolchain.' >&2; exit 1; }

@@ -66,3 +66,6 @@ SDFiles/
 # Required build input: keep the delta and its checksum manifest versioned.
 !/patcher/patches/release.ucpatch
 !/patcher/patches/release.json
+
+/bootloader/USBCartMounter-emummc-2360.kipm
+/bootloader/emummc/emummc_unpacked.kip

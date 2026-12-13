@@ -550,8 +550,8 @@ const char *pkg2_patch_kips(link_t *info, char *patch_names)
 					memset(kip_hash, 0, sizeof(kip_hash));
 				if (usbcart_fs)
 				{
-					if (memcmp(kip_hash, usbcart_kip_hash, 32)) return "usbcart";
-					memcpy(kip_hash, usbcart_stock_fs_id, 8);
+					if (memcmp(kip_hash, usbcart_current_kip_hash(), 32)) return "usbcart";
+					memcpy(kip_hash, usbcart_is236 ? usbcart236_stock_fs_id : usbcart_stock_fs_id, 8);
 				}
 			}
 
@@ -630,7 +630,7 @@ const char *pkg2_patch_kips(link_t *info, char *patch_names)
 
 								// If source does not match and is not already patched, throw an error.
 								u32 patch_offset = GET_KIP_PATCH_OFFSET(patch->offset);
-								if (usbcart_fs && section_idx == KIP_TEXT) patch_offset += USBCART_FS_BASE;
+								if (usbcart_fs && section_idx == KIP_TEXT) patch_offset += usbcart_fs_base();
 								if (patch->src_data != KIP1_PATCH_SRC_NO_CHECK                                  &&
 									(memcmp(&kip_sect_data[patch_offset], patch->src_data, patch->length) != 0) &&
 									(memcmp(&kip_sect_data[patch_offset], patch->dst_data, patch->length) != 0))
@@ -667,7 +667,7 @@ const char *pkg2_patch_kips(link_t *info, char *patch_names)
 
 				// Inject emuMMC code.
 				gfx_printf("Injecting emuMMC. FS ID: %d\n", emu_cfg.fs_ver);
-				if (usbcart_fs ? usbcart_inject_official_emummc(ki) : _kipm_inject("bootloader/sys/emummc.kipm", "FS", ki))
+				if (usbcart_fs ? usbcart_inject_official_emummc(ki) : ((emu_cfg.fs_ver == 75 || emu_cfg.fs_ver == 76) ? usbcart_inject_236_emummc(ki) : _kipm_inject("bootloader/sys/emummc.kipm", "FS", ki)))
 					return "emummc";
 
 				// Skip checking again.

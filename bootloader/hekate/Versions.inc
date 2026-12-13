@@ -2,7 +2,7 @@
 BLVERSION_MAJOR := 6
 BLVERSION_MINOR := 5
 BLVERSION_HOTFX := 5
-BLVERSION_REL   := 53 # ASCII 5; official 6.5.5 release uses ASCII 1.
+BLVERSION_REL   := 54 # ASCII 6; official 6.5.5 release uses ASCII 1.
 
 # Nyx Version.
 NYXVERSION_MAJOR := 1
